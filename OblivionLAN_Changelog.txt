@@ -1,0 +1,104 @@
+OblivionLAN - changelog (summary)
+
+Server 0.53 (plugin unchanged, 0.52; same protocol: the host only replaces server.py)
+      Quick equipment changes are no longer lost: the avatar kept the old outfit when two
+      changes came within half a second. The same goes for the character sheet, appearance,
+      difficulty, mod list and time/weather: the latest one is always delivered. Bursts
+      (several NPCs hit by one spell, items taken in a row) are no longer cut by the rate
+      limit. The server prints the addresses to give to the other players (LAN, Radmin,
+      Hamachi...), accepts commands in its window (list, kick <id>, ip, help, quit), writes
+      server.log and notes in it whose mods or plugin version differ. The .bat files no
+      longer start the server a second time after Ctrl+C and say when Python is missing.
+
+0.52  The players' mod lists are compared when they connect: a player whose game loads other
+      mods, or the same mods in another order, is named on screen, with the first difference;
+      the log lists them all ([Mods] Warn=1). Server 0.52: the host must restart it with the
+      new server.py (an older server simply does not pass the lists on).
+0.51  The other player's avatar no longer runs on the spot after being hit (its NPC AI started
+      a fight or a flight), and no longer turns its head towards people (the head jittered).
+      The secret wall of the prison cell at the start opens on every PC: it stayed shut on
+      the client, where the Emperor and his guards walked through it. Server unchanged (0.48).
+0.50  An NPC shown from another PC holds the same kind of weapon as there (a guard fought with
+      a sword on one screen and swung a bow on the other). A player who is down or dead no
+      longer keeps control of the NPCs that came for them, and the host takes back an NPC its
+      own player talks to or fights: guards react again when the host resists arrest. Server
+      unchanged (0.48).
+0.49  Revive fixed: a revived player stayed on the ground, unable to move. The downed state is
+      now a paralysis, which the game ends properly: the player stands up. NPCs that the host
+      has next to you but that are somewhere else in your game (a guard arresting the other
+      player was invisible) are brought over and shown. Server unchanged (0.48).
+0.48  Revive: with another player connected, a player who would die goes down instead; another
+      player gets them up by standing next to them for 3 seconds. After [Coop] ReviveTime
+      seconds (45) without help, the usual death follows. Waiting and sleeping need the other
+      players' agreement, given by opening their own wait menu ([Coop] WaitAgree). Server
+      0.48 relays the new signals: the host must restart it.
+0.47  The model of a player who has left no longer stays in the world. The avatar is stored in
+      every save made while the other player is there; since 0.41 that stored copy was not
+      recognised any more, and it was only looked for in your own cell. All loaded areas are
+      now cleaned after a load and every 3 seconds, connected or not. Server: a player whose
+      PC or network dies without closing the connection is announced as gone (TCP keepalive).
+      New options, section [PvP] of the ini: Damage=0, players cannot hurt each other; Crime=0,
+      hitting another player is not a crime (no bounty, no guards). Both are 1 by default.
+0.46  Bow and arrows stay on the other player's avatar (it showed bare fists): weapons and
+      arrows are equipped locked, so the game cannot take them off at the draw. Draw, sheathe
+      and weapon swaps move the weapon between the sheath and the hand like the game does;
+      the model is no longer reloaded ([Sync] SmoothWeapon=0 for the old method). Server
+      unchanged.
+0.45  The other players' NPC conversations are shown as subtitles (NPC name and line) and the
+      line's own voice file is played on the same NPC ([Dialogue] Subtitles, Voice, SubtitleY;
+      new file Data\Menus\OblivionLAN\subtitle.xml). The line itself is sent now: having the
+      NPC say the topic again (0.36 to 0.44) stayed silent on the other PCs.
+0.44  Shared NPC lines are heard at last: replayed to the local player (the lines expect the
+      player as listener), and the menu's topic checks are no longer mistaken for speech.
+0.43  Shared NPC lines now include the dialogue menu's greetings and topic replies (0.36 only
+      caught the hail and the goodbye).
+0.42  A client fighting host-driven enemies takes their hits at last (the damage on the avatar is
+      detected on the host and sent to the player; the xOBSE damage event never fired for it).
+0.41  The avatar carries the player's name (shown when you look at it); a bow taken while the
+      sword was drawn is now really equipped.
+0.40  A badge with the player's name is drawn on the screen above every other player
+      (Data\Menus\OblivionLAN\marker.xml; [Marker] HUD=0 for the 3D stone instead).
+0.39  Player marker four times smaller (PlayerScale default 50).
+0.38  A glowing marker floats above every other player all the time ([Icons] Player, PlayerScale).
+0.37  The host's difficulty slider applies to everyone ([Game] SyncDifficulty=0 to keep your own).
+0.36  NPC lines are shared: what an NPC says to a player is said again, on the other PCs, to that
+      player's avatar (voice and subtitle). Deaths reported while the actor is not loaded are kept.
+0.35  Avatar left alone for 1 s after it reappears (crash on the engine's loading thread);
+      scripted scenes (prison cell, tutorial, Strange Door) are no longer shared: [Quests] ExcludeScenes=1.
+0.34  No crash when an avatar arrives in your cell (outfit and face wait for its 3D); the player
+      object is checked every frame and repaired if altered; fuller crash log.
+0.33  Relay: a player whose game stops reading is dropped instead of holding back everyone's
+      messages; one serialisation per broadcast. Plugin: small cleanups.
+0.32  Windowed mode: the mouse cursor is released and shown while another window has the focus.
+0.31  [Game] AllowSecondInstance=1 lets two copies of the game run on one PC (windowed) for tests.
+0.30  Sitting: the right engine function is called at last (0.23-0.29 called a getter).
+0.29  Drawn weapon no longer invisible (postponed 3D rebuild is kept); three seating methods tried in turn.
+0.28  Real-time menus detect the inventory tabs correctly (engine menu id 1); no more crash from
+      repeated 3D rebuilds of an avatar; seating left to the engine for 3 s, two methods alternated.
+0.27  Real-time menus now really keep the world running (actor, animation and sky updates).
+0.26  Sitting fixed (wrong engine call since 0.23); the hand shows the new weapon when swapping
+      with the weapon drawn; smaller trade icon ([Icons] TradeScale).
+0.25  Icon above an avatar while its player talks to an NPC (crystal ball) or trades, trains,
+      repairs or loots a container (coin bundle). [Icons] section in the ini.
+0.24  Player disconnected on every potion/spell/enchantment made (relay bug) fixed; no crash
+      when going to bed while an NPC speaks; a death reported by another PC is verified 1 s later.
+0.23  Avatar sits / lies down with the player (chairs, benches, beds); NPCs brought back to life
+      by scripts (arena) are shared again.
+0.22  Hits on NPCs driven by another PC count: the player who hits an NPC drives it and it fights
+      back; NPCs dead on the host die on the clients too, even for players arriving later.
+0.21  Inventory, stats, magic, map and books no longer pause the world; other players' avatars
+      cannot be activated (no dialogue, crash fix).
+0.20  Shared time/weather, doors, locks, containers, items, traps and levers; up to 4 players;
+      arrows, swimming, death, character sheet; UDP positions; auto reconnect; version check;
+      player-made potions, spells and enchantments; engine casting and horse mounting;
+      guards and NPCs dealing with a client are driven by that client.
+0.19  Fast travel, weapon in hand, sliding NPC fix.
+0.18  Fireball, jumps, weapon draw, smooth NPCs, appearance fix.
+0.17  Spells, horses, character appearance.
+0.16  Health, magicka, fatigue and damage shared.
+0.15  Attacks, spells, sneaking, weapon out; automatic avatar.
+0.14  NPC synchronisation (first version); avatar across districts/worlds.
+0.13  Animations and smooth movement; avatar hidden outside your cell.
+0.12  Quest synchronisation.
+0.11  Equipment synchronisation.
+0.10  First playable LAN prototype.

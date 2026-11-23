@@ -1,0 +1,23 @@
+<!-- OblivionLAN v0.45: subtitle of the NPC lines of the other players' conversations.
+     Made by the plugin under the menu root; the plugin sets the string, x, y and visible. -->
+<rect name="OLAN_subtitle">
+	<locus> &true; </locus>
+	<visible> &false; </visible>
+	<depth> 30 </depth>
+	<x> 0 </x>
+	<y> 0 </y>
+	<alpha> 255 </alpha>
+	<text name="OLAN_subtitle_text">
+		<font> 2 </font>
+		<string> 1 </string>
+		<red> 255 </red>
+		<green> 255 </green>
+		<blue> 255 </blue>
+		<alpha> 255 </alpha>
+		<justify> &center; </justify>
+		<wrapwidth> 720 </wrapwidth>
+		<x> 0 </x>
+		<y> 0 </y>
+		<depth> 2 </depth>
+	</text>
+</rect>

@@ -1,0 +1,43 @@
+OblivionLAN - CODE SOURCE
+=========================
+
+
+CONTENU
+-------
+plugin\OblivionLAN.cpp
+    Le plugin complet, version 0.52 (celle de la release). Un seul fichier, ~8 600 lignes,
+    avec tous les commentaires d'origine.
+
+plugin\OblivionLAN_0.53_non_publiee.cpp
+    La version suivante, compilee et empaquetee le 19/11 mais jamais publiee :
+    - Shivering Isles : la Porte etrange s'ouvre pour tous les joueurs (chez le client elle
+      pouvait rester fermee) et personne ne reste bloque dans la salle d'attente ;
+    - les etapes de quete recues d'un autre joueur attendent que vous descendiez de cheval
+      (une vision des Chevaliers des Neuf deplace le joueur, ce qui plantait a cheval).
+    Serveur inchange (0.52) pour cette version.
+
+plugin\compiler.cmd
+    Compile la DLL avec exactement les options d'origine (C++20, 32 bits).
+
+outils_dev\   (etat du 1er au 9/11 : un peu plus anciens que la 0.52)
+    echo_bot.py      faux 2e joueur pour tester seul sur un PC
+    send_quest.py    simule une etape de quete envoyee par l'autre joueur
+    list_quests.py   liste les quetes d'un .esm/.esp avec leurs etapes
+    test_protocol.py, test_v020.py   tests du serveur (python -m unittest)
+
+notes_dev\
+    README_projet.md   le journal de developpement du projet (etat du 9/11)
+    NEXT_STEP_GOG.md   anciennes notes de suite
+
+Le serveur a jour est dans ..\OblivionLAN_Server\server.py (0.53, voir le changelog).
+
+
+RECOMPILER LA DLL
+-----------------
+1. Visual Studio Installer > Modifier > cocher "Developpement Desktop en C++"
+   (ou installer seulement les "Build Tools" de Visual Studio avec cette option).
+2. Telecharger le code source de xOBSE (https://github.com/llde/xOBSE, bouton Code >
+   Download ZIP) et le decompresser ici, dans code_source\xOBSE-master
+   (il faut obtenir code_source\xOBSE-master\obse\obse\PluginAPI.h).
+3. Double-cliquer plugin\compiler.cmd. La DLL arrive dans plugin\build\OblivionLAN.dll.
+   Pour la 0.53 : compiler.cmd OblivionLAN_0.53_non_publiee.cpp

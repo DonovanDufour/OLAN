@@ -1,0 +1,111 @@
+OblivionLAN v0.52 - coop en LAN / en ligne pour The Elder Scrolls IV: Oblivion (2006)
+======================================================================================
+
+OblivionLAN est un plugin xOBSE accompagne d'un petit serveur relais. De 2 a 4
+joueurs, chacun sur son PC avec sa copie du jeu, se retrouvent dans le meme monde :
+on voit les autres joueurs bouger, combattre, lancer des sorts, monter a cheval,
+s'asseoir, mourir ; les PNJ, portes, coffres, butin, etapes de quetes, l'heure et
+la meteo sont synchronises.
+
+Projet amateur en developpement : attendez-vous a des imperfections.
+
+
+PREREQUIS (sur chaque PC)
+-------------------------
+- Oblivion 1.2.0.416 (GOG ou Steam). PAS Oblivion Remastered.
+- xOBSE 22.x ou plus recent (https://github.com/llde/xOBSE), lance avec obse_loader.exe.
+- Les MEMES mods, le meme ordre de chargement et la meme OblivionLAN.dll partout.
+- Le PC hote a aussi besoin de Python 3.8+ (https://www.python.org, cochez "Add to PATH").
+- Reseau : meme reseau local, ou un reseau virtuel (Radmin VPN, Hamachi, ZeroTier...),
+  ou l'hote ouvre le port 28777 en TCP et UDP.
+
+
+INSTALLATION
+------------
+1. Copiez les dossiers OBSE et Menus de cette archive dans Oblivion\Data, pour obtenir
+   Data\OBSE\Plugins\OblivionLAN.dll, Data\OBSE\Plugins\OblivionLAN.ini
+   et Data\Menus\OblivionLAN\marker.xml et subtitle.xml
+   (un gestionnaire de mods peut installer l'archive comme un mod normal).
+2. Editez Data\OBSE\Plugins\OblivionLAN.ini sur chaque PC :
+     HOTE   : Server=127.0.0.1     Role=host    Name=<votre nom>
+     CLIENT : Server=<IP de l'hote> Role=client  Name=<votre nom>
+   L'IP de l'hote : son adresse locale (ipconfig -> IPv4) ou son adresse VPN.
+3. HOTE seulement : copiez le dossier OblivionLAN_Server ou vous voulez et, avant
+   de jouer, double-cliquez Lancer_serveur.bat. Laissez la fenetre ouverte.
+   Autorisez le port 28777 (TCP et UDP) en entree dans le pare-feu Windows pour
+   Python quand il le demande.
+   Au demarrage, la fenetre du serveur affiche les adresses IP a donner aux autres
+   joueurs (reseau local, Radmin VPN, Hamachi...). Commandes a taper dans cette
+   fenetre : liste (joueurs connectes, niveau, vie, cellule), expulser <id>, ip,
+   aide, quitter. Le journal du serveur est server.log, a cote de server.py.
+
+
+JOUER
+-----
+1. Hote : lancez le serveur, puis Oblivion avec obse_loader.exe, chargez une sauvegarde.
+2. Clients : lancez Oblivion avec obse_loader.exe, chargez une sauvegarde au MEME
+   endroit (meme cellule : le plugin ne peut pas montrer un joueur qui est ailleurs).
+3. La connexion est automatique (AutoConnect=1). Les autres joueurs apparaissent
+   comme des PNJ a l'image de leur personnage (race, cheveux, equipement, niveau).
+4. Commandes console (touche au-dessus de Tab) : OLANConnect, OLANDisconnect,
+   OLANPeers (qui est connecte), OLANBind (le PNJ selectionne devient l'avatar), OLANUnbind.
+
+Sauvegardes : vous pouvez sauvegarder, mais les avatars et copies de PNJ sont des
+objets temporaires que le plugin retire au chargement. Gardez une copie de vos
+sauvegardes.
+
+
+CE QUI EST SYNCHRONISE
+----------------------
+- Joueurs : position, deplacements, discretion, arme sortie, attaques, parades, arc
+  et fleches, sorts (avec effets), saut, nage, mort, cheval (le meme cheval), assise
+  et sommeil sur le mobilier, apparence, equipement, niveau/attributs, icone au-dessus
+  de la tete pendant un dialogue ou un troc, ecusson avec le nom du joueur dessine a
+  l'ecran au-dessus de la tete ([Marker] dans l'ini).
+- Repliques des PNJ : ce qu'un PNJ dit a un joueur s'affiche en sous-titre chez les autres
+  joueurs (nom du PNJ et replique), et la voix de la replique est jouee sur le meme PNJ
+  quand il est pres d'eux ([Dialogue] Share, Subtitles, Voice dans l'ini).
+- Reanimation : un joueur qui devrait mourir tombe a terre ; un autre joueur le releve en
+  restant 3 secondes a cote de lui. Sans aide a temps, la mort habituelle suit
+  ([Coop] Revive, ReviveTime dans l'ini).
+- Attendre et dormir demandent l'accord des autres joueurs, car l'horloge est commune : ils
+  acceptent en ouvrant leur propre menu d'attente ([Coop] WaitAgree).
+- PNJ et creatures : l'hote les pilote, les clients les voient bouger et combattre ;
+  le joueur qui frappe un PNJ le pilote (il se retourne contre lui) ; morts ; gardes
+  qui viennent chercher le joueur recherche (prime partagee).
+- Monde : heure, date, meteo ; portes et serrures ; coffres, cadavres et autres
+  conteneurs ; objets ramasses ou poses ; pieges, leviers et mecanismes de quete ;
+  etapes de quetes (l'etape la plus avancee gagne, rattrapage a la connexion).
+- Potions, sorts et objets enchantes fabriques par les joueurs.
+- Inventaire, stats, magie, carte et livres ne mettent plus le monde en pause
+  ([Game] RealTimeMenus=0 pour retrouver la pause d'origine).
+
+Pas (encore) synchronise : dialogues, disposition des PNJ, variables de script des
+quetes, inventaire et sorts de chaque joueur (chacun garde les siens), crimes autres
+que le montant de la prime ; l'arene marche mieux si les deux joueurs s'inscrivent.
+
+
+EN CAS DE PROBLEME
+------------------
+- Le journal est Oblivion\OblivionLAN_plugin.log. Cherchez [NET] (connexion),
+  [PATCH] (les patchs moteur appliques : 2, ou 3 avec AllowSecondInstance), [AVATAR] waiting: ... (pourquoi l'autre
+  joueur n'est pas affiche). Mettez [Log] Verbose=1 et envoyez les journaux des deux
+  PC avec tout rapport de bug.
+- "player N has version X, you have Y" : mettez la meme DLL sur tous les PC.
+- "N does not have the same mods as you" : les PC doivent charger les memes mods dans le meme
+  ordre (memes fichiers .esp/.esm, meme ordre de chargement). Le journal liste les ecarts ([MODS]).
+- Connexion impossible : serveur lance ? IP correcte ? Port 28777 TCP+UDP ouvert dans
+  le pare-feu de l'hote ? Meme reseau VPN ?
+- L'autre joueur est invisible : il faut etre dans la meme cellule (meme interieur,
+  meme zone de monde), a moins de [Sync] MaxDistance.
+- Plantage : envoyez OblivionLAN_plugin.log, il contient un bloc [CRASH].
+
+
+CREDITS
+-------
+L'equipe xOBSE (interface plugin), les communautes OBSE et UESP pour la documentation
+de retro-ingenierie. Oblivion est une marque de Bethesda Softworks ; ce mod n'y est
+pas affilie.
+
+Permissions : utilisation et partage libres ; merci de renvoyer vers la page d'origine
+plutot que de re-heberger les fichiers. Sources du serveur et du plugin : voir la page du mod.

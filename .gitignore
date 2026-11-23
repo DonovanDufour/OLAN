@@ -1,0 +1,18 @@
+# Third-party source, downloaded separately (see code_source/LISEZMOI.txt)
+code_source/xOBSE-master/
+
+# Build output
+code_source/plugin/build/
+*.obj
+*.exp
+*.lib
+*.pdb
+*.ilk
+
+# Server log
+OblivionLAN_Server/server.log
+__pycache__/
+
+# Local copies, not part of the project
+_sauvegarde_v0.52/
+source_reconstruit/

@@ -1,0 +1,32 @@
+<!-- OblivionLAN: badge drawn on the HUD above every other player (Data\Menus\OblivionLAN\marker.xml).
+     The plugin creates one copy per player under the menu root and moves it every frame to the
+     player's head, projected on the screen. x/y are set by the plugin; the children are relative. -->
+<rect name="OLAN_marker">
+	<locus> &true; </locus>
+	<visible> &false; </visible>
+	<depth> 20 </depth>
+	<x> 0 </x>
+	<y> 0 </y>
+	<alpha> 255 </alpha>
+	<image name="OLAN_marker_icon">
+		<filename> Menus\Icons\Armor\TownGuardAn\shield.dds </filename>
+		<zoom> -1 </zoom>
+		<width> 36 </width>
+		<height> 36 </height>
+		<x> -18 </x>
+		<y> -46 </y>
+		<depth> 1 </depth>
+		<alpha> 230 </alpha>
+	</image>
+	<text name="OLAN_marker_text">
+		<font> 3 </font>
+		<string> 1 </string>
+		<red> 255 </red>
+		<green> 255 </green>
+		<blue> 255 </blue>
+		<justify> &center; </justify>
+		<x> 0 </x>
+		<y> -36 </y>
+		<depth> 2 </depth>
+	</text>
+</rect>

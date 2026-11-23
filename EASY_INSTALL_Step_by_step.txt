@@ -1,0 +1,157 @@
+OblivionLAN - EASY INSTALL, STEP BY STEP
+=========================================
+
+No experience needed. Do the steps in order, do not skip any.
+One player is the HOST (their PC runs the little server). The others are CLIENTS.
+Decide now who is the host: the one with the best internet connection.
+
+Words used below:
+- "Oblivion folder" = the folder that contains Oblivion.exe.
+    GOG   : usually  C:\GOG Games\Oblivion
+    Steam : usually  C:\Program Files (x86)\Steam\steamapps\common\Oblivion
+  To find it: right-click the game shortcut > Open file location.
+- "Data folder" = the folder named Data inside the Oblivion folder.
+
+
+PART 1 - EVERY PLAYER (host and clients)
+----------------------------------------
+
+Step 1. Check the game version
+   - You need the original Oblivion (2006) version 1.2.0.416. GOG and Steam already have it.
+   - Oblivion Remastered (2025) does NOT work. Not the same game.
+   - Start the game once normally, then quit. This creates the files the mod needs.
+
+Step 2. Install xOBSE (the tool that loads mods like this one)
+   a. Open  https://github.com/llde/xOBSE/releases  in your browser.
+   b. Under the first (newest) release, click the file named like  xOBSE-22.x.zip  to download it.
+   c. Right-click the downloaded zip > Extract All.
+   d. Open the extracted folder. You will see files such as:
+        obse_1_2_416.dll   obse_editor_1_2.dll   obse_loader.exe   and a folder named Data
+   e. Select ALL of them (Ctrl+A), copy (Ctrl+C), open your Oblivion folder, paste (Ctrl+V).
+      If Windows asks "Replace or skip files?", choose "Replace".
+      obse_loader.exe must end up NEXT TO Oblivion.exe, in the same folder.
+   f. Steam users: from now on you can start the game normally from Steam.
+      GOG users: from now on ALWAYS start the game with obse_loader.exe (make a shortcut
+      of it on your desktop: right-click obse_loader.exe > Send to > Desktop).
+
+Step 3. Install OblivionLAN
+   a. Open the OblivionLAN zip you downloaded (the one this file is in).
+   b. Inside, there are two folders named  OBSE  and  Menus .
+   c. Drag both folders into your Data folder.
+      Result: you must have the file
+        <Oblivion folder>\Data\OBSE\Plugins\OblivionLAN.dll
+      and the file
+        <Oblivion folder>\Data\OBSE\Plugins\OblivionLAN.ini
+      If you see  Data\OBSE\OBSE\...  you dragged it one level too deep: move it up.
+   d. Mod managers (Vortex, MO2, Wrye Bash) can also install the zip as a normal mod.
+
+Step 4. Give yourself a name
+   a. Open  Data\OBSE\Plugins\OblivionLAN.ini  with Notepad
+      (right-click > Open with > Notepad).
+   b. Find the line  Name=Player1  and replace Player1 with your name (letters and numbers,
+      24 characters max). Example:  Name=Bob
+   c. Do not close Notepad yet, Part 2 or 3 continues in this file.
+
+Step 5. Same mods everywhere
+   - Every player must have the SAME mods, in the SAME order, with the SAME OblivionLAN version.
+   - Simplest: nobody installs any other mod. The mod works with the plain game.
+   - If you use mods, send the exact same mod files and load order to every player.
+
+
+PART 2 - THE HOST ONLY
+----------------------
+
+Step 6. Finish the ini (still in Notepad)
+   - Check these two lines read exactly (they are already like this in a fresh file):
+        Server=127.0.0.1        (near the top, under [Network])
+        Role=host               (further down, under [NPC])
+   - Save (Ctrl+S) and close Notepad.
+
+Step 7. Install Python (the server is a small Python program)
+   a. Open  https://www.python.org/downloads/  and click the big yellow "Download Python 3.x" button.
+   b. Run the downloaded file.
+   c. IMPORTANT: on the first screen, TICK the box  "Add python.exe to PATH"  at the bottom.
+   d. Click "Install Now", wait, click Close.
+
+Step 8. Put the server somewhere
+   - In the OblivionLAN zip there is a folder named  OblivionLAN_Server .
+   - Drag it onto your Desktop (or anywhere you like, NOT inside the Oblivion folder is fine too).
+
+Step 9. Start the server (do this every time before playing)
+   a. Open the OblivionLAN_Server folder on your Desktop.
+   b. Double-click  Start_Server.bat .
+   c. A black window opens and says  "listening on 0.0.0.0:28777" . LEAVE IT OPEN while you play.
+      Closing it disconnects everybody.
+   d. The FIRST time, Windows shows "Windows Defender Firewall has blocked some features" for Python:
+      tick BOTH "Private networks" and "Public networks", then click "Allow access".
+      (If you missed that window: Windows Settings > Privacy & security > Windows Security >
+       Firewall & network protection > Allow an app through firewall > Change settings >
+       find Python, tick both boxes.)
+   e. If the window closes immediately or says "'py' is not recognized": Python is not installed
+      or the PATH box was not ticked. Redo Step 7 (run the installer again, choose "Modify",
+      and tick "Add Python to environment variables").
+
+Step 10. Find your address and give it to the clients
+   - Playing on the same home network (same Wi-Fi/router):
+       Press Windows key, type  cmd , Enter. Type  ipconfig  and Enter.
+       Look for "IPv4 Address" (something like 192.168.1.23). That is your address.
+   - Playing over the internet (different homes): the easy way is Radmin VPN (free):
+       a. Every player installs Radmin VPN from  https://www.radmin-vpn.com
+       b. The host clicks "Create network", picks a network name and a password.
+       c. The others click "Join network" and type the same name and password.
+       d. In the Radmin window, the host sees their own address at the top
+          (something like 26.59.157.157). That is the address to give the clients.
+     (Port forwarding on your router, port 28777 TCP and UDP, also works, but Radmin is easier.)
+
+
+PART 3 - EACH CLIENT ONLY
+-------------------------
+
+Step 11. Finish the ini (still in Notepad)
+   - Change these two lines:
+        Server=THE HOST'S ADDRESS      (near the top, under [Network])
+                                        example:  Server=192.168.1.23   or  Server=26.59.157.157
+        Role=client                    (further down, under [NPC]; it says Role=host in a fresh file)
+   - Save (Ctrl+S) and close Notepad.
+   - If the host uses Radmin VPN, install it too and join the host's network (Step 10).
+
+
+PART 4 - PLAYING
+----------------
+
+Step 12. Start in the right order
+   1. HOST: double-click Start_Server.bat (black window stays open).
+   2. HOST: start the game (obse_loader.exe for GOG, normal Steam start for Steam), load a save.
+   3. CLIENTS: start the game the same way, load a save.
+   The connection is automatic. Nothing to type.
+
+Step 13. Meet up
+   - You only SEE each other when you are in the same place (same building, same dungeon,
+     or outdoors near each other). Agree on a meeting point, for example the Imperial City
+     Market District or the Chapel of a town, and fast travel there.
+   - The other player appears as an NPC that looks like their character and copies their moves.
+   - You cannot talk to that NPC: it is a player.
+
+Step 14. Check it works
+   - Press the console key (the key above Tab, with ` or ² on it) and type  OLANPeers  then Enter.
+     It lists who is connected. Press the console key again to close it.
+   - You can save normally. Keep a backup of your saves anyway: this is a hobby mod.
+
+
+IF IT DOES NOT WORK
+-------------------
+- "Nothing happens, I see nobody":
+    Are you in the same cell (same room / same area)? Did the host start the server first?
+    Is the host's black window still open? Type OLANPeers in the console.
+- Client cannot connect:
+    Wrong Server= address (ask the host to redo Step 10). Firewall on the host (Step 9d).
+    Radmin: both players show as green in the Radmin window?
+- "player N has version X, you have Y":
+    Not the same OblivionLAN.dll on every PC. Everybody installs the same zip.
+- Game crashes or acts strangely:
+    Open  <Oblivion folder>\OblivionLAN_plugin.log  and send it with your bug report, together
+    with what you were doing. Set  Verbose=1  in the [Log] section of the ini to get more details.
+- Want the inventory to pause the game again like the normal game?
+    In the ini, [Game] section:  RealTimeMenus=0
+
+That's it. Have fun.

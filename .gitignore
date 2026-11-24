@@ -9,6 +9,9 @@ code_source/plugin/build/
 *.pdb
 *.ilk
 
+# DLL built for in-game tests
+test_0.53/
+
 # Server log
 OblivionLAN_Server/server.log
 __pycache__/

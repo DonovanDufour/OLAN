@@ -21,6 +21,7 @@
 #include <psapi.h> // v0.34: module range in the crash log
 #pragma comment(lib, "psapi.lib")
 #include <cstdio>
+#include <share.h>
 #include <cstring>
 #include <cmath>
 #include <cstdlib>
@@ -41,7 +42,7 @@
 #include "obse/GameTiles.h" // v0.40: HUD badge tiles
 #pragma comment(lib, "Ws2_32.lib")
 
-#define OLAN_VERSION_STR "0.52"
+#define OLAN_VERSION_STR "0.56"
 static const UInt32 kOblivion_1_2_416 = 0x010201A0;
 // Same address the xOBSE SDK uses for this exact game version (GameObjects.cpp).
 // Only used after OBSEPlugin_Query has confirmed the game version.
@@ -94,7 +95,10 @@ static bool g_cfgUdp = true;
 static bool g_cfgRevive = true;
 static int g_cfgReviveTime = 45;
 static bool g_cfgWaitAgree = true;
-static bool g_localDown = false;         // our player is down, waiting for a revive (game thread)
+// v0.54 [Coop] SneakPastPlayers=1: the other players' avatars never detect our player (the sneak
+// eye stayed open next to a teammate, whose avatar is an NPC of this game).
+static bool g_cfgSneakPastPlayers = true;
+static bool g_localDown = false;        // our player is down, waiting for a revive (game thread)
 static volatile LONG g_reviveBy = 0;     // reader -> game: id of the player who revived us
 static volatile LONG g_waitAskFrom = 0;  // reader -> game: id of a player who wants to wait or sleep
 static volatile LONG g_serverSigs = 0;   // 1 = the relay server is 0.48 or newer and passes these signals on
@@ -107,6 +111,7 @@ static volatile LONG g_modsDirty = 1;     // send our mod list (connected, or a 
 static volatile LONG g_serverMods = 0;    // 1 = the relay server is 0.52 or newer and passes mod lists on
 static std::map<UInt32, std::vector<UInt32>> g_peerMods; // g_lock: player -> their list
 static void ShowInGameMessage(const char* text);
+static void RunConsoleLine(const char* line); // v0.53
 static bool PlayerWithin(TESObjectREFR* r, float dist);
 // v0.47 [PvP]: players and each other. Damage=0: players cannot hurt each other. Crime=0: hitting
 // another player is not a crime (no bounty, no guards). Both default to 1 (the game's behaviour).
@@ -337,17 +342,23 @@ static const UInt32 kSceneQuests[] = {
 static unsigned g_moveToCount = 0;
 static DWORD g_lastSendTick = 0;
 static char g_lastSkipReason[96] = {};
+static volatile LONG g_twoHosts = 0;   // v0.55: another PC shares its NPCs while we are the host
+static volatile bool g_serverIsLocal = true;
 static const char* volatile g_step = "idle";   // v0.20: plugin step in progress (written on a crash)
 
 // ---------------------------------------------------------------- logging
+// v0.56: the file stays open. Opening and closing it for every line took about 0.3 ms (measured on
+// this PC: 286 us, against 9 us), on the game thread and with the lock held. Each line is still
+// handed to Windows at once (fflush), so nothing is lost when the game crashes.
+static FILE* g_logFile = nullptr;
 static void WriteLog(const char* message) {
     if (g_lockReady) EnterCriticalSection(&g_lock);
-    FILE* file = nullptr;
-    if (fopen_s(&file, "OblivionLAN_plugin.log", "a") == 0 && file) {
+    if (!g_logFile) g_logFile = _fsopen("OblivionLAN_plugin.log", "a", _SH_DENYNO); // readable while we play
+    if (g_logFile) {
         SYSTEMTIME t;
         GetLocalTime(&t);
-        fprintf(file, "%02d:%02d:%02d %s\n", t.wHour, t.wMinute, t.wSecond, message);
-        fclose(file);
+        fprintf(g_logFile, "%02d:%02d:%02d %s\n", t.wHour, t.wMinute, t.wSecond, message);
+        if (fflush(g_logFile) != 0) { fclose(g_logFile); g_logFile = nullptr; } // opened again at the next line
     }
     if (g_lockReady) LeaveCriticalSection(&g_lock);
 }
@@ -362,10 +373,25 @@ static void LogF(const char* fmt, ...) {
 }
 
 // v0.20: details written only with [Log] Verbose=1 (the log stays small otherwise).
-#define LogV(...) do { if (g_cfgVerbose) LogF(__VA_ARGS__); } while (0)
+// v0.55: without Verbose the last ones are kept in memory, and written only if the game crashes.
+static char g_recent[64][160];
+static volatile LONG g_recentNext = 0;
+static void Remember(const char* fmt, ...) {
+    UInt32 i = (UInt32)InterlockedIncrement(&g_recentNext) - 1;
+    char* line = g_recent[i % 64];
+    va_list args;
+    va_start(args, fmt);
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    int n = _snprintf_s(line, sizeof(g_recent[0]), _TRUNCATE, "%02d:%02d:%02d.%03d ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    if (n > 0) _vsnprintf_s(line + n, sizeof(g_recent[0]) - n, _TRUNCATE, fmt, args);
+    va_end(args);
+}
+#define LogV(...) do { if (g_cfgVerbose) LogF(__VA_ARGS__); else Remember(__VA_ARGS__); } while (0)
 
 // A log above 5 MB is renamed to .old when the game starts.
 static void RotateLog() {
+    if (g_logFile) { fclose(g_logFile); g_logFile = nullptr; } // an open file cannot be renamed
     WIN32_FILE_ATTRIBUTE_DATA a;
     if (GetFileAttributesExA("OblivionLAN_plugin.log", GetFileExInfoStandard, &a) &&
         (a.nFileSizeHigh || a.nFileSizeLow > 5u * 1024 * 1024)) {
@@ -381,9 +407,57 @@ static void LogSkip(const char* reason) {
     LogF("[AVATAR] waiting: %s", reason);
 }
 
+// v0.54: the two HUD files are written by the plugin when they are missing. A PC that got only the
+// OBSE folder had no Data\Menus\OblivionLAN: no name badge above the other players (only the small
+// 3D marker, without a name and seen only up close), and the NPC lines went to the corner messages.
+static const char kMarkerXml[] =
+    "<!-- OblivionLAN: badge drawn on the HUD above every other player (written by the plugin). -->\r\n"
+    "<rect name=\"OLAN_marker\">\r\n"
+    "\t<locus> &true; </locus>\r\n\t<visible> &false; </visible>\r\n\t<depth> 20 </depth>\r\n"
+    "\t<x> 0 </x>\r\n\t<y> 0 </y>\r\n\t<alpha> 255 </alpha>\r\n"
+    "\t<image name=\"OLAN_marker_icon\">\r\n"
+    "\t\t<filename> Menus\\Icons\\Armor\\TownGuardAn\\shield.dds </filename>\r\n"
+    "\t\t<zoom> -1 </zoom>\r\n\t\t<width> 36 </width>\r\n\t\t<height> 36 </height>\r\n"
+    "\t\t<x> -18 </x>\r\n\t\t<y> -46 </y>\r\n\t\t<depth> 1 </depth>\r\n\t\t<alpha> 230 </alpha>\r\n"
+    "\t</image>\r\n"
+    "\t<text name=\"OLAN_marker_text\">\r\n"
+    "\t\t<font> 3 </font>\r\n\t\t<string> 1 </string>\r\n"
+    "\t\t<red> 255 </red>\r\n\t\t<green> 255 </green>\r\n\t\t<blue> 255 </blue>\r\n"
+    "\t\t<justify> &center; </justify>\r\n\t\t<x> 0 </x>\r\n\t\t<y> -36 </y>\r\n\t\t<depth> 2 </depth>\r\n"
+    "\t</text>\r\n"
+    "</rect>\r\n";
+static const char kSubtitleXml[] =
+    "<!-- OblivionLAN: subtitle of the NPC lines of the other players' conversations (written by the plugin). -->\r\n"
+    "<rect name=\"OLAN_subtitle\">\r\n"
+    "\t<locus> &true; </locus>\r\n\t<visible> &false; </visible>\r\n\t<depth> 30 </depth>\r\n"
+    "\t<x> 0 </x>\r\n\t<y> 0 </y>\r\n\t<alpha> 255 </alpha>\r\n"
+    "\t<text name=\"OLAN_subtitle_text\">\r\n"
+    "\t\t<font> 2 </font>\r\n\t\t<string> 1 </string>\r\n"
+    "\t\t<red> 255 </red>\r\n\t\t<green> 255 </green>\r\n\t\t<blue> 255 </blue>\r\n\t\t<alpha> 255 </alpha>\r\n"
+    "\t\t<justify> &center; </justify>\r\n\t\t<wrapwidth> 720 </wrapwidth>\r\n"
+    "\t\t<x> 0 </x>\r\n\t\t<y> 0 </y>\r\n\t\t<depth> 2 </depth>\r\n"
+    "\t</text>\r\n"
+    "</rect>\r\n";
+static void EnsureMenuFile(const char* gameDir, const char* name, const char* text) {
+    char dir[MAX_PATH], path[MAX_PATH];
+    sprintf_s(dir, "%sData\\Menus", gameDir ? gameDir : "");
+    CreateDirectoryA(dir, nullptr);
+    strcat_s(dir, "\\OblivionLAN");
+    CreateDirectoryA(dir, nullptr);
+    sprintf_s(path, "%s\\%s", dir, name);
+    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) return;
+    FILE* f = nullptr;
+    if (fopen_s(&f, path, "wb") != 0 || !f) { LogF("[HUD] %s is missing and could not be written", path); return; }
+    fwrite(text, 1, strlen(text), f);
+    fclose(f);
+    LogF("[HUD] Data\\Menus\\OblivionLAN\\%s was missing: written", name);
+}
+
 // ---------------------------------------------------------------- config
 static void LoadConfig(const char* gameDir) {
     sprintf_s(g_iniPath, "%sData\\OBSE\\Plugins\\OblivionLAN.ini", gameDir ? gameDir : "");
+    EnsureMenuFile(gameDir, "marker.xml", kMarkerXml);     // v0.54
+    EnsureMenuFile(gameDir, "subtitle.xml", kSubtitleXml);
     if (GetFileAttributesA(g_iniPath) == INVALID_FILE_ATTRIBUTES) {
         // First run: write a default file so players can see what to edit.
         WritePrivateProfileStringA("Network", "Server", "127.0.0.1", g_iniPath);
@@ -538,6 +612,7 @@ static void LoadConfig(const char* gameDir) {
         {"Sync", "SmoothWeapon", &g_cfgSmoothWeapon},
         {"PvP", "Damage", &g_cfgPvpDamage}, {"PvP", "Crime", &g_cfgPvpCrime},
         {"Coop", "Revive", &g_cfgRevive}, {"Coop", "WaitAgree", &g_cfgWaitAgree},
+        {"Coop", "SneakPastPlayers", &g_cfgSneakPastPlayers},
         {"Mods", "Warn", &g_cfgModsWarn},
     };
     for (auto& f : kFlags) {
@@ -552,6 +627,8 @@ static void LoadConfig(const char* gameDir) {
     }
     LogF("[CONFIG] co-op: revive %s (%d s to be helped), waiting and sleeping %s", g_cfgRevive ? "on" : "off (Revive=0)",
          g_cfgReviveTime, g_cfgWaitAgree ? "need the other players' agreement" : "free (WaitAgree=0)");
+    LogF("[CONFIG] sneaking: %s", g_cfgSneakPastPlayers ? "the other players' avatars never detect you"
+                                                         : "the other players' avatars detect you like NPCs (SneakPastPlayers=0)");
     LogF("[CONFIG] players: %s, hitting another player is %s", g_cfgPvpDamage ? "can hurt each other" : "cannot hurt each other ([PvP] Damage=0)",
          g_cfgPvpCrime ? "a crime as for any NPC" : "not a crime ([PvP] Crime=0)");
     LogF("[CONFIG] mods: %s", g_cfgModsWarn ? "a player with other mods or another load order is named on screen"
@@ -755,6 +832,7 @@ static void HandleLine(const char* line) {
         // {"type":"npcs","id":N,"cell":"W0000003C","list":[["0001C352",31394,68350,3583,180],...]}
         // npcclaim (v0.20): same list, NPCs a client drives itself (arrest, dialogue, fight with it).
         if (!isClaim && g_cfgNpcRole != kNpc_Client) {
+            if (g_cfgNpcRole == kNpc_Host) InterlockedExchange(&g_twoHosts, 1);
             static bool s_warned = false;
             if (!s_warned) {
                 s_warned = true;
@@ -1390,6 +1468,14 @@ static bool ConnectToServer() {
     BOOL noDelay = TRUE;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char*)&noDelay, sizeof(noDelay));
 
+    // v0.55: the server runs on this PC when both ends of the connection have the same address
+    // (127.0.0.1, the LAN address or the VPN address of this PC).
+    {
+        sockaddr_in here = {}, there = {};
+        int a = sizeof(here), b = sizeof(there);
+        g_serverIsLocal = getsockname(s, (sockaddr*)&here, &a) != 0 || getpeername(s, (sockaddr*)&there, &b) != 0 ||
+                          here.sin_addr.s_addr == there.sin_addr.s_addr;
+    }
     g_socket = s;
     InterlockedExchange(&g_stop, 0);
     InterlockedExchange(&g_readerAlive, 1); // set before the thread starts; it clears it on exit
@@ -1410,6 +1496,92 @@ static bool ConnectAndLog() {
     else LogF("[NET ERROR] Could not connect to %s:%d (server started? firewall? IP in OblivionLAN.ini?)",
         g_cfgServer, g_cfgPort);
     return ok;
+}
+
+// ---------------------------------------------------------------- v0.56 what the plugin costs (game thread only)
+// Time spent in each step of OnTick, written once a minute ([PERF]): without it, nothing told whether
+// a slow game was slow because of the plugin, nor which part of it.
+struct PerfSlot { const char* name; double total, worst; };
+static PerfSlot g_perf[48];
+static int g_perfCount = 0, g_perfCur = -1;
+static LONGLONG g_perfStart = 0, g_perfTickStart = 0, g_perfPrevTick = 0, g_perfPeriod = 0;
+static double g_perfTickTotal = 0, g_perfTickWorst = 0, g_perfFrameTotal = 0, g_perfFrameWorst = 0, g_perfCmdTotal = 0;
+static const char* g_perfWorstStep = "";
+static unsigned g_perfTicks = 0, g_perfFrames = 0, g_perfCmds = 0;
+static LONGLONG PerfNow() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
+static double PerfMs(LONGLONG ticks) {
+    static double s_ms = 0;
+    if (s_ms == 0) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); s_ms = 1000.0 / (double)f.QuadPart; }
+    return (double)ticks * s_ms;
+}
+static double g_perfStepWorst = 0;            // slowest step of this tick
+static const char* g_perfStepWorstName = "";
+static void PerfClose(LONGLONG t) {
+    if (g_perfCur < 0) return;
+    double ms = PerfMs(t - g_perfStart);
+    PerfSlot& s = g_perf[g_perfCur];
+    s.total += ms;
+    if (ms > s.worst) s.worst = ms;
+    if (ms > g_perfStepWorst) { g_perfStepWorst = ms; g_perfStepWorstName = s.name; }
+    g_perfCur = -1;
+}
+// Starts a step of OnTick: named for the crash report as before, and timed. The name is a literal.
+static void Step(const char* name) {
+    g_step = name;
+    LONGLONG t = PerfNow();
+    PerfClose(t);
+    int i = 0;
+    while (i < g_perfCount && g_perf[i].name != name) ++i;
+    if (i == g_perfCount) {
+        if (g_perfCount == 48) return;
+        g_perf[g_perfCount++] = {name, 0, 0};
+    }
+    g_perfCur = i;
+    g_perfStart = t;
+}
+static void PerfBegin() {
+    LONGLONG t = PerfNow();
+    if (g_perfPrevTick) {
+        double ms = PerfMs(t - g_perfPrevTick);
+        if (ms < 1000.0) { // longer: a loading screen, not a frame
+            ++g_perfFrames;
+            g_perfFrameTotal += ms;
+            if (ms > g_perfFrameWorst) g_perfFrameWorst = ms;
+        }
+    }
+    g_perfPrevTick = g_perfTickStart = t;
+    if (!g_perfPeriod) g_perfPeriod = t;
+    g_perfStepWorst = 0;
+    g_perfStepWorstName = "";
+}
+static void PerfEnd() {
+    LONGLONG t = PerfNow();
+    PerfClose(t);
+    double ms = PerfMs(t - g_perfTickStart);
+    ++g_perfTicks;
+    g_perfTickTotal += ms;
+    if (ms > g_perfTickWorst) { g_perfTickWorst = ms; g_perfWorstStep = g_perfStepWorstName; }
+    double seconds = PerfMs(t - g_perfPeriod) / 1000.0;
+    if (seconds < 60.0) return;
+    if (g_inGame && g_socket != INVALID_SOCKET && g_perfFrames > 0) {
+        double perFrame = g_perfTickTotal / g_perfTicks, frame = g_perfFrameTotal / g_perfFrames;
+        LogF("[PERF] %.0f s, %u frames: %.1f ms per frame (%.0f fps, worst %.0f ms); the plugin takes %.3f ms of it (%.1f%%), "
+             "worst %.1f ms (%s)", seconds, g_perfFrames, frame, 1000.0 / frame, g_perfFrameWorst, perFrame,
+             100.0 * perFrame / frame, g_perfTickWorst, g_perfWorstStep);
+        std::sort(g_perf, g_perf + g_perfCount, [](const PerfSlot& a, const PerfSlot& b) { return a.total > b.total; });
+        char line[420] = "[PERF] most:";
+        for (int i = 0; i < g_perfCount && i < 5; ++i) {
+            char part[80];
+            _snprintf_s(part, _TRUNCATE, " %s %.3f (worst %.1f);", g_perf[i].name, g_perf[i].total / g_perfTicks, g_perf[i].worst);
+            strcat_s(line, part);
+        }
+        LogF("%s console commands %u, %.3f ms each", line, g_perfCmds, g_perfCmds ? g_perfCmdTotal / g_perfCmds : 0.0);
+    }
+    g_perfCount = 0;
+    g_perfTicks = g_perfFrames = g_perfCmds = 0;
+    g_perfTickTotal = g_perfTickWorst = g_perfFrameTotal = g_perfFrameWorst = g_perfCmdTotal = 0;
+    g_perfWorstStep = "";
+    g_perfPeriod = t;
 }
 
 // ---------------------------------------------------------------- game helpers (game thread only)
@@ -1441,7 +1613,11 @@ static void GetCellKey(TESObjectREFR* ref, char out[16]) {
 // v0.10.1), so its result is not used to decide anything.
 static bool RunOnRef(TESObjectREFR* ref, const char* line) {
     if (!g_console || !g_console->RunScriptLine2 || !ref) return false;
-    return g_console->RunScriptLine2(line, ref, true);
+    LONGLONG start = PerfNow(); // v0.56
+    bool ok = g_console->RunScriptLine2(line, ref, true);
+    g_perfCmdTotal += PerfMs(PerfNow() - start);
+    ++g_perfCmds;
+    return ok;
 }
 
 // ---- v0.20 direct move: what the console SetPos / SetAngle commands do inside the engine
@@ -1498,7 +1674,17 @@ static void MoveRef(TESObjectREFR* ref, float x, float y, float z, float yawDeg)
 static OBSECommandTableInterface* g_cmdTable = nullptr;
 static double EvalCondition(const char* name, TESObjectREFR* ref, double fallback) {
     if (!g_cmdTable || !g_cmdTable->GetByName || !ref) return fallback;
-    const CommandInfo* c = g_cmdTable->GetByName(name);
+    // v0.56: xOBSE compares the name with every command of its table until it matches (0.7 us for GetDead,
+    // 4 us for IsInCombat), for every NPC nearby. Looked up once: commands are only added while the game
+    // starts, before the first call here. The names are literals, so comparing the pointers is enough.
+    static struct { const char* name; const CommandInfo* info; } s_known[64];
+    static int s_knownCount = 0;
+    const CommandInfo* c = nullptr;
+    for (int i = 0; i < s_knownCount && !c; ++i) if (s_known[i].name == name) c = s_known[i].info;
+    if (!c) {
+        c = g_cmdTable->GetByName(name);
+        if (c && s_knownCount < 64) s_known[s_knownCount++] = {name, c};
+    }
     if (!c || !c->eval) return fallback;
     double r = fallback;
     __try { c->eval(ref, nullptr, nullptr, &r); }
@@ -1627,6 +1813,13 @@ static bool g_consoleAddVerified = false;
 static unsigned g_appliedEquipVersion = 0;
 static UInt32 g_appliedEquipPeer = 0;
 static DWORD g_lastEquipSyncTick = 0;
+// v0.55: a whole outfit is changed one piece at a time, every 200 ms. The host crashed three times
+// (0x47C8F1) in the same second as "3 equipped, 5 removed" in one frame: the other player's clothes
+// swapped for the prison's. A lead, not a proof: the same swap did not crash twice.
+static bool g_equipMore = false;       // pieces left to change on this avatar
+static int g_equipPasses = 0;
+static bool g_equipStageNew = false;   // the change under way comes from a new list
+static bool g_equipStageChanged = false;
 
 static void GiveItem(TESObjectREFR* avatar, TESForm* form) {
     if (g_addMode == kAdd_Console) {
@@ -1720,7 +1913,7 @@ static bool SyncAvatarEquipment(TESObjectREFR* avatar, const PeerState& peer, DW
     if (!peer.hasEquip) return false;
     bool newList = peer.id != g_appliedEquipPeer || peer.equipVersion != g_appliedEquipVersion;
     // Re-check every 2 s even without news, in case the NPC changed clothes by itself.
-    if (!newList && (DWORD)(now - g_lastEquipSyncTick) < 2000) return false;
+    if (!newList && (DWORD)(now - g_lastEquipSyncTick) < (g_equipMore ? 200u : 2000u)) return false;
     g_lastEquipSyncTick = now;
 
     // Verify the console AddItem of the previous pass once; fall back if it did nothing.
@@ -1749,10 +1942,47 @@ static bool SyncAvatarEquipment(TESObjectREFR* avatar, const PeerState& peer, DW
     // v0.20: items made by that player are known here under our own IDs (0 = not remade yet).
     UInt32 wanted[kMaxEquip];
     for (int i = 0; i < peer.equipCount; ++i) wanted[i] = MapRemoteForm(peer.id, peer.equip[i]);
+    // v0.55: more than two clothes or armor pieces to change, some of them taken off: one per pass.
+    // Weapons and arrows are changed together in the first pass (the drawing code expects it).
+    auto inHand = [](TESForm* f) { return f->typeID == kFormType_Weapon || f->typeID == kFormType_Ammo; };
+    static std::set<UInt64> s_stageTried; // (avatar, item), bit 31 = taken off
+    const UInt64 stageKey = (UInt64)avatar->refID << 32;
+    int off = 0, on = 0;
+    for (int i = 0; i < wornCount; ++i) {
+        TESForm* f = Contains(wanted, peer.equipCount, worn[i]) ? nullptr : kLookupFormByID(worn[i]);
+        if (f && !inHand(f)) ++off;
+    }
+    for (int i = 0; i < peer.equipCount; ++i) {
+        TESForm* f = !wanted[i] || Contains(worn, wornCount, wanted[i]) ? nullptr : kLookupFormByID(wanted[i]);
+        if (f && !inHand(f)) ++on;
+    }
+    bool staged = g_equipMore;
+    if (newList || !g_equipMore) {
+        staged = off > 0 && off + on > 2;
+        g_equipPasses = 0;
+        g_equipStageNew = newList;
+        if (!g_equipMore) g_equipStageChanged = false;
+        s_stageTried.clear();
+        if (staged && newList) LogF("[EQUIP] Avatar %08X: %d pieces off and %d on, one at a time", avatar->refID, off, on);
+    }
+    bool more = false;
+    int pieces = 0;
+    if (staged && ++g_equipPasses > 30) staged = false; // never endless
+    // True when this piece must not be touched in this pass.
+    auto later = [&](TESForm* f, bool takeOff) {
+        if (!staged || inHand(f)) return false;
+        UInt64 k = stageKey | (takeOff ? 0x80000000ull : 0ull) | (f->refID & 0x7FFFFFFFull);
+        if (s_stageTried.count(k)) return true; // done or refused: the 2 s check looks at it again
+        if (pieces) { more = true; return true; }
+        s_stageTried.insert(k);
+        ++pieces;
+        return false;
+    };
     for (int i = 0; i < wornCount; ++i) {
         if (Contains(wanted, peer.equipCount, worn[i])) continue;
         TESForm* form = kLookupFormByID(worn[i]);
         if (!form) continue;
+        if (later(form, true)) continue;
         // v0.46: a drawn weapon goes back to its sheath bone first, the way the engine swaps weapons:
         // removed while in the hand, its mesh stayed there until the next 3D rebuild.
         if (form->typeID == kFormType_Weapon && AvatarWeaponOut(avatar, -1) == 1) {
@@ -1779,6 +2009,7 @@ static bool SyncAvatarEquipment(TESObjectREFR* avatar, const PeerState& peer, DW
             }
             continue;
         }
+        if (later(form, false)) continue;
         ++tries;
         if (AddedCount(avatar, form->refID) <= 0) GiveItem(avatar, form);
         // v0.41: a weapon given while the actor held its weapon out never showed as worn (bow after a
@@ -1826,7 +2057,10 @@ static bool SyncAvatarEquipment(TESObjectREFR* avatar, const PeerState& peer, DW
     if (removed || equipped) LogEquipState(avatar, "after the equipment pass");
     g_appliedEquipPeer = peer.id;
     g_appliedEquipVersion = peer.equipVersion;
-    g_equipListApplied = newList && (removed > 0 || equipped > 0); // v0.28: a real change, not the 2 s re-check
+    g_equipMore = more;
+    g_equipStageChanged = g_equipStageChanged || removed > 0 || equipped > 0;
+    g_equipListApplied = !more && g_equipStageNew && g_equipStageChanged; // v0.28: a real change, not the 2 s re-check
+    if (!more) { g_equipStageNew = false; g_equipStageChanged = false; }
     return removed > 0 || equipped > 0;
 }
 
@@ -1914,6 +2148,19 @@ static bool CheckLocalQuests(DWORD now) {
 static void ApplyQueuedQuests() {
     static QuestUpdate pending[512];
     int count;
+    // v0.53: not on horseback. A stage script that moves the player crashes the game while they ride
+    // (Knights of the Nine checks it before its vision of Pelinal; a stage received from another PC
+    // skipped that check). The stages wait until the player is on foot.
+    TESObjectREFR* rider = GetPlayerRef();
+    if (rider && g_questQueueCount > 0 && EvalCondition("IsRidingHorse", rider, 0) != 0) {
+        static DWORD s_note = 0;
+        DWORD now = GetTickCount();
+        if ((DWORD)(now - s_note) > 30000) {
+            s_note = now;
+            LogF("[QUEST] %d quest stage(s) from another player wait until you get off your horse", g_questQueueCount);
+        }
+        return;
+    }
     EnterCriticalSection(&g_lock);
     count = g_questQueueCount < 10 ? g_questQueueCount : 10; // a catch-up can bring hundreds: 10 per frame
     memcpy(pending, g_questQueue, count * sizeof(QuestUpdate));
@@ -4048,7 +4295,7 @@ static bool ApplyRemote(bool verbose) {
     X(g_cloneRequestTick) X(g_moveToStreak) X(g_avatarAuto) X(g_spawnBase) X(g_spawnTick) X(g_horseRef) \
     X(g_horseBase) X(g_horseSpawnBase) X(g_horseSpawnTick) X(g_horseMountTick) X(g_horseLeaveTick) X(g_horseMount) \
     X(g_horseAnim) X(g_horseIsReal) X(g_horseTries) X(g_horseOrigOwner) X(g_horseOwnerChanged) X(g_lookAppliedPeer) X(g_lookAppliedVersion) X(g_appliedEquipPeer) X(g_appliedEquipVersion) \
-    X(g_lastEquipSyncTick) X(g_lastSkipReason) X(g_avatarSit) X(g_avatarSitTick) X(g_avatarSitFurn) X(g_avatarSitTries) \
+    X(g_equipMore) X(g_equipPasses) X(g_equipStageNew) X(g_equipStageChanged) X(g_lastEquipSyncTick) X(g_lastSkipReason) X(g_avatarSit) X(g_avatarSitTick) X(g_avatarSitFurn) X(g_avatarSitTries) \
     X(g_avatarIconRef) X(g_avatarIconKind) X(g_avatarIconTick) X(g_avatarShowTick) X(g_avatarNameSet) X(g_avatarHealthSeen)
 struct AvatarCtx {
 #define OLAN_DECL(g) std::remove_reference<decltype(g)>::type m_##g;
@@ -4518,11 +4765,22 @@ static TESObjectREFR* ResolveHostNpc(const NpcEntry& e, DWORD now, const char* l
     TESObjectREFR* own = (e.ref >> 24) == 0xFF ? nullptr : LookupActor(e.ref);
     if (own && (!e.base || (own->baseForm && own->baseForm->refID == e.base))) {
         if (own->flags & TESForm::kFormFlags_InitiallyDisabled) {
-            static std::set<UInt32> s_enabled;
-            if (!s_enabled.count(own->refID) && g_cfgObjectSync) {
-                s_enabled.insert(own->refID);
+            // v0.54: again every 3 s while the other PC drives it, not once per game. Enemies a quest
+            // script switches on (the assassins of the prison, ambushes) were enabled here once, then
+            // disabled again by our own copy of the quest, which is at another stage: invisible here,
+            // and the other PC's copy still hit our player.
+            static std::map<UInt32, std::pair<DWORD, int>> s_enabled; // ref -> (last try, tries)
+            auto& en = s_enabled[own->refID];
+            if (g_cfgObjectSync && (!en.second || (DWORD)(now - en.first) >= 3000) && en.second < 40) {
+                en.first = now;
+                ++en.second;
                 RunOnRef(own, "Enable");
-                LogF("[NPC] client: %08X is active on the host but disabled here: enabled (quest script?)", own->refID);
+                if (en.second == 1)
+                    LogF("[NPC] %08X is active on the PC that drives it but disabled here: enabled (quest script?)", own->refID);
+                else if (en.second == 2 || en.second % 10 == 0)
+                    LogF("[NPC] %08X was disabled again here (our quest script?): enabled again (%d)", own->refID, en.second);
+                if (en.second == 40)
+                    LogF("[NPC] %08X keeps being disabled here: left alone", own->refID);
             }
             return nullptr;
         }
@@ -5668,6 +5926,8 @@ static bool SendWorld(DWORD now) {
     return SendLine(payload);
 }
 
+static bool IsMenuModeSafe();
+static void CheckTwoHosts(DWORD now);
 static void ApplyWorld(DWORD now) {
     if (!g_cfgWorldSync) return;
     WorldState w;
@@ -5675,9 +5935,9 @@ static void ApplyWorld(DWORD now) {
     w = g_rxWorld;
     LeaveCriticalSection(&g_lock);
     if (!w.version || w.version == g_worldAppliedVersion || !FindTimeGlobals()) return;
-    g_worldAppliedVersion = w.version;
     double mine = TimeTotal(g_timeGlobals[4]->data, g_timeGlobals[3]->data);
     double theirs = TimeTotal(w.daysPassed, w.hour);
+    g_worldAppliedVersion = w.version;
     if (theirs - mine > 0.1) {
         g_timeGlobals[0]->data = (float)w.year;
         g_timeGlobals[1]->data = (float)w.month;
@@ -6227,6 +6487,108 @@ static void InstallHeadTrackHook() {
     WriteLog(SafeWriteBytes(kHeadTrackCall, buf, 5) ? "[PATCH] avatars do not turn their head towards people"
                                                     : "[PATCH] could not patch head tracking");
 }
+// ---- v0.54 [Coop] SneakPastPlayers: the other players' avatars never detect our player. An avatar
+// is an NPC of this game, so it noticed a sneaking player like any NPC would and the sneak eye opened
+// next to a teammate. The detection code of this exe could not be read when this was written, so
+// two layers are used:
+// 1. HighProcess::SetDetected (slot 0x2A of the process vtable, xOBSE GameProcess.h; thiscall
+//    detected actor, state, line of sight, level) goes through a hook that only rewrites its
+//    arguments (Lost, no line of sight, -100) when the detecting process is an avatar's and the
+//    detected actor is our player, then jumps to the game's function. The hook pops nothing itself,
+//    so it does not depend on the argument count. The vtable is read from an avatar's high process.
+// 2. Every tick, our player's entry in the avatars' detection lists (HighProcess +0x18C, entries
+//    {actor, state +4, line of sight +8, level +0xC}) is set back to Lost.
+static const int kSetDetectedSlot = 0x2A;
+static void* volatile g_avatarProcs[kMaxPeers + 1] = {};
+static void* volatile g_playerObj = nullptr;
+static UInt32 g_origSetDetected = 0;
+static int g_detectHookState = 0;            // 0 not tried, 1 installed, -1 not possible
+static volatile LONG g_detectRewrites = 0;   // detections of our player by an avatar undone (hook)
+static int g_detectSweeps = 0;               // the same, by the tick
+static volatile DWORD g_avatarProcsTick = 0;  // the list is trusted for a second only (not connected: stale)
+static bool __stdcall AvatarBlindTo(void* proc, void* detected) {
+    if (!detected || detected != g_playerObj || !proc) return false;
+    if ((DWORD)(GetTickCount() - g_avatarProcsTick) > 1000) return false;
+    for (int i = 0; i <= kMaxPeers; ++i)
+        if (g_avatarProcs[i] == proc) { InterlockedIncrement(&g_detectRewrites); return true; }
+    return false;
+}
+static __declspec(naked) void SetDetectedHook() {
+    __asm {
+        push ecx                    // the detecting process
+        push dword ptr [esp + 8]    // arg 1: the detected actor
+        push ecx
+        call AvatarBlindTo          // stdcall (proc, detected)
+        pop ecx
+        test al, al
+        jz to_game
+        mov dword ptr [esp + 8], 0             // state: Lost
+        mov dword ptr [esp + 12], 0            // no line of sight
+        mov dword ptr [esp + 16], 0xFFFFFF9C   // level -100
+    to_game:
+        jmp dword ptr [g_origSetDetected]
+    }
+}
+static bool SafeWriteBytes(UInt32 addr, const void* src, size_t n);
+static void InstallDetectHookFrom(void* proc) {
+    if (g_detectHookState) return;
+    g_detectHookState = -1;
+    UInt32 vt = 0, cur = 0;
+    __try { vt = *(UInt32*)proc; cur = *(UInt32*)(vt + kSetDetectedSlot * 4); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { WriteLog("[SNEAK] process vtable unreadable: only the tick keeps avatars from detecting you"); return; }
+    if (vt < 0x00A00000 || vt > 0x00B40000 || cur < 0x00401000 || cur > 0x00A40000) {
+        LogF("[SNEAK] process vtable %08X slot %X is %08X, not in the game's code: only the tick keeps avatars from detecting you",
+             vt, kSetDetectedSlot, cur);
+        return;
+    }
+    g_origSetDetected = cur;
+    UInt32 target = (UInt32)(uintptr_t)SetDetectedHook;
+    if (!SafeWriteBytes(vt + kSetDetectedSlot * 4, &target, 4)) {
+        WriteLog("[SNEAK] could not redirect SetDetected: only the tick keeps avatars from detecting you");
+        return;
+    }
+    g_detectHookState = 1;
+    LogF("[PATCH] the other players' avatars never detect you (process vtable %08X, SetDetected %08X)", vt, cur);
+}
+static void ForgetPlayerRaw(void* proc, void* player) {
+    UInt32* vt = *(UInt32**)proc;
+    if (((UInt32 (__thiscall*)(void*))vt[2])(proc) != 0) return; // not a high process: no detection list
+    if (g_detectHookState == 0) InstallDetectHookFrom(proc);
+    for (RawNode* n = *(RawNode**)((char*)proc + 0x18C); n; n = n->next) {
+        char* d = (char*)n->item;
+        if (!d || *(void**)d != player) continue;
+        if (d[4] != 0 || d[8] != 0) ++g_detectSweeps;
+        d[4] = 0;                       // Lost
+        d[8] = 0;                       // no line of sight
+        *(SInt32*)(d + 0xC) = -100;
+    }
+}
+static void UpdateAvatarDetection(DWORD now) {
+    if (!g_cfgSneakPastPlayers) return;
+    TESObjectREFR* player = GetPlayerRef();
+    g_playerObj = player;
+    for (int i = 0; i <= kMaxPeers; ++i) {
+        UInt32 id = i < kMaxPeers ? (g_slots[i].used ? SlotAvatarId(i) : 0) : g_boundActorRef;
+        TESObjectREFR* a = id ? LookupActor(id) : nullptr;
+        void* proc = nullptr;
+        __try {
+            if (a && a->niNode) proc = *(void**)((char*)a + 0x58); // MobileObject::process
+            if (proc && player) ForgetPlayerRaw(proc, player);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { proc = nullptr; }
+        g_avatarProcs[i] = proc;
+    }
+    g_avatarProcsTick = now;
+    static DWORD s_log = 0;
+    LONG hooked = g_detectRewrites;
+    if ((hooked || g_detectSweeps) && (DWORD)(now - s_log) > 30000) {
+        s_log = now;
+        LogV("[SNEAK] avatars kept from detecting you: %ld times in the game's code, %d times by the tick", hooked, g_detectSweeps);
+        InterlockedExchange(&g_detectRewrites, 0);
+        g_detectSweeps = 0;
+    }
+}
+
 static void InstallPvpHooks() {
     if (!g_cfgPvpDamage) {
         bool a = HookVtable(kVtblPlayer, 0x88, DamagePlayerHook, (void**)&g_origDamagePlayer, 0x005E58F0);
@@ -6615,12 +6977,23 @@ static bool IsItemType(UInt8 t) {
 
 static std::vector<UInt32> g_activatorsFired;        // guarded by g_lock: activators used by anyone
 static std::map<UInt32, DWORD> g_remoteActivated;     // activators we fired on another player's behalf
+// v0.54: items our player picks up, noted when it happens. A picked-up item made in game (a dropped
+// item, or our copy of another player's) is deleted at once, so at the next tick its ID no longer
+// led to an item and its pickup was never sent: the player who dropped it kept it on the ground.
+static std::vector<UInt32> g_activatedItems; // guarded by g_lock
+static bool IsItemRefRaw(TESObjectREFR* r) { return r->baseForm && IsItemType(r->baseForm->typeID); }
+static bool IsItemRef(TESObjectREFR* r) {
+    __try { return r && IsItemRefRaw(r); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 static void OnActivateEvent(void* arg0, void* arg1, TESObjectREFR*) {
     auto* target = static_cast<TESObjectREFR*>(arg0);
     auto* who = static_cast<TESObjectREFR*>(arg1);
     if (!target || !who) return;
+    bool item = who->refID == 0x14 && IsItemRef(target);
     EnterCriticalSection(&g_lock);
-    if (who->refID == 0x14) { if (g_activated.size() < 64) g_activated.push_back(target->refID); }
+    if (item) { if (g_activatedItems.size() < 64) g_activatedItems.push_back(target->refID); }
+    else if (who->refID == 0x14) { if (g_activated.size() < 64) g_activated.push_back(target->refID); }
     else if (g_activatorsFired.size() < 64) g_activatorsFired.push_back(target->refID);
     LeaveCriticalSection(&g_lock);
 }
@@ -6681,16 +7054,23 @@ static void ApplyDoorWant(TESObjectREFR* r, int open, int lock) {
     auto ds = g_doorStates.find(r->refID);
     if (ds != g_doorStates.end()) { if (open >= 0) ds->second.open = open ? 1 : 3; if (lock >= 0) ds->second.lock = lock; }
 }
-// v0.51: walls that a scripted scene opens with an animation. The scene runs on the PC whose NPCs
-// are real; on the others they are puppets and never reach the switch, so the wall stayed shut there
-// (the Emperor and his guards walked through it, the other player could not). The PC whose quest
-// variable says "open" sends it as an "obj" message, open 1, for the wall; the others play the same
-// animation. Closing is not shared: a player still in the cell must not be locked in.
-struct SceneWall { UInt32 wall, quest; const char* var; };
-static const SceneWall kSceneWalls[] = {
-    {0x0001FC41, 0x0002466E, "secretDoor"}, // CGPrisonSecretWallRef, Charactergen: the prison cell
+// v0.51: moments of a scripted scene that only happen on the PC whose NPCs are real. On the others
+// those NPCs are puppets driven over the network: they never reach the switch, their own scripts
+// never finish, so the scene stays stuck there. The PC whose quest variable shows the moment sends
+// it as an "obj" message, open 1, for a reference of that scene (again every 5 s while that
+// reference is loaded there); the others do the same here. Never undone: a player still in the
+// place must not be locked in.
+// action 0: the reference plays its Forward animation here (a wall that opens).
+// action 1: the quest variable gets the same value here (what the scene waits for).
+struct SceneShare { UInt32 ref, quest; const char* var; int value, action; const char* what; };
+static const SceneShare kSceneShares[] = {
+    // v0.51 CGPrisonSecretWallRef, Charactergen: opened when Renote reaches the switch.
+    {0x0001FC41, 0x0002466E, "secretDoor", 1, 0, "secret wall of the prison cell"},
+    // v0.53 SE01Door1REF, SE01Door: the Strange Door opens once Belmyne is dead and the statue has
+    // spoken (GatespeechVAR 4), which needs Belmyne's own death script and the guard's fight.
+    {0x000133BD, 0x000133BF, "GatespeechVAR", 4, 1, "Strange Door to the Shivering Isles"},
 };
-static std::set<UInt32> g_sceneWallsOpened;  // walls opened here because another player's scene did (until a load)
+static std::set<UInt32> g_sceneWallsOpened;  // shares done here because another player's scene did (until a load)
 static std::map<UInt32, DWORD> g_sceneWallSent;
 // A local variable of a quest script: nullptr when the quest or the variable is not there.
 static double* QuestVarRaw(UInt32 questId, const char* name) {
@@ -6718,33 +7098,78 @@ static int QuestVar(UInt32 questId, const char* name) { // -1 = unknown
     __try { double* v = QuestVarRaw(questId, name); return v ? (int)*v : -1; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
+static bool SetQuestVar(UInt32 questId, const char* name, int value) {
+    __try {
+        double* v = QuestVarRaw(questId, name);
+        if (!v) return false;
+        *v = value;
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 static void UpdateSceneWalls(DWORD now) {
     static DWORD s_tick = 0;
     if ((DWORD)(now - s_tick) < 1000) return;
     s_tick = now;
-    for (auto& w : kSceneWalls) {
-        if (QuestVar(w.quest, w.var) != 1) continue;
-        TESObjectREFR* r = LookupRef(w.wall);
+    for (auto& w : kSceneShares) {
+        if (QuestVar(w.quest, w.var) < w.value) continue;
+        TESObjectREFR* r = LookupRef(w.ref);
         if (!r || !r->niNode) continue;                      // only while we are there
-        DWORD& sent = g_sceneWallSent[w.wall];
+        DWORD& sent = g_sceneWallSent[w.ref];
         if (sent && (DWORD)(now - sent) < 5000) continue;   // again every 5 s: a player who loads or joins late
-        if (!sent) LogF("[OBJECT] scene wall %08X is open here: shared", w.wall);
+        if (!sent) LogF("[OBJECT] scene: %s done here (%08X): shared", w.what, w.ref);
         sent = now;
-        SendObjState(w.wall, 1, -1);
+        SendObjState(w.ref, 1, -1);
     }
 }
-// A wall of a scene opened on another PC (true: handled).
-static bool ApplySceneWall(TESObjectREFR* r, int open) {
-    for (auto& w : kSceneWalls) {
-        if (w.wall != r->refID) continue;
-        if (open != 1 || g_sceneWallsOpened.count(w.wall) || QuestVar(w.quest, w.var) == 1) return true; // open here already
-        if (!r->niNode) return true;                         // not loaded: it is sent again while the other player is there
-        g_sceneWallsOpened.insert(w.wall);
-        RunOnRef(r, "PlayGroup Forward 1");
-        LogF("[OBJECT] scene wall %08X opened on another PC: opened here too", w.wall);
+// A moment of a scene done on another PC (true: this reference is one of them, handled).
+static bool ApplySceneShare(TESObjectREFR* r, int open) {
+    for (auto& w : kSceneShares) {
+        if (w.ref != r->refID) continue;
+        if (open != 1 || g_sceneWallsOpened.count(w.ref) || QuestVar(w.quest, w.var) >= w.value) return true; // done here already
+        if (w.action == 0) {
+            if (!r->niNode) return true;                     // not loaded: sent again while the other player is there
+            RunOnRef(r, "PlayGroup Forward 1");
+        } else if (!SetQuestVar(w.quest, w.var, w.value)) {
+            LogF("[OBJECT] scene: could not set %s of quest %08X", w.var, w.quest);
+            return true;
+        }
+        g_sceneWallsOpened.insert(w.ref);
+        LogF("[OBJECT] scene: %s done on another PC (%08X): done here too", w.what, w.ref);
         return true;
     }
     return false;
+}
+// v0.53: the waiting room behind the Strange Door. After talking to Haskill the player cannot move
+// until he has walked to his door (his package ends, his leaveVAR goes to 2, the room fades, then
+// the quest gives the controls back and sets stage 201). With another player there, Haskill can be
+// the host's puppet here and never finish his walk: the player would stay frozen. If stage 200 lasts
+// a minute (normally about 30 s), his walk is declared done; after two minutes the scene is ended.
+static void UpdateSceneWatchdog(DWORD now) {
+    static DWORD s_tick = 0, s_since = 0;
+    static int s_step = 0;
+    if ((DWORD)(now - s_tick) < 1000) return;
+    s_tick = now;
+    UInt32 ids[kMaxPeers];
+    TESForm* q = kLookupFormByID(0x000133BF); // SE01Door
+    if (!q || q->typeID != kFormType_Quest || static_cast<TESQuest*>(q)->stageIndex != 200 ||
+        OtherPlayers(ids, kMaxPeers) == 0) {
+        s_since = 0;
+        s_step = 0;
+        return;
+    }
+    if (!s_since) { s_since = now; return; }
+    DWORD waited = now - s_since;
+    if (s_step == 0 && waited > 60000) {
+        s_step = 1;
+        RunConsoleLine("set SEHaskillREF.leaveVAR to 2");
+        LogF("[OBJECT] scene: Haskill did not reach his door in the waiting room after 60 s; his walk is declared done");
+    } else if (s_step == 1 && waited > 120000) {
+        s_step = 2;
+        RunConsoleLine("EnablePlayerControls");
+        RunConsoleLine("SetStage SE01Door 201");
+        LogF("[OBJECT] scene: the waiting room did not end after 120 s; ended (controls back, SE01Door 201)");
+    }
 }
 static void ScanDoors(DWORD now) {
     if ((DWORD)(now - g_doorScanTick) < 1000) return;
@@ -6864,9 +7289,10 @@ static void SendContainer(TESObjectREFR* r) {
 }
 
 static void ProcessLocalObjects(DWORD now) {
-    std::vector<UInt32> activated, dropped, fired;
+    std::vector<UInt32> activated, dropped, fired, items;
     EnterCriticalSection(&g_lock);
     activated.swap(g_activated);
+    items.swap(g_activatedItems);
     dropped.swap(g_dropped);
     fired.swap(g_activatorsFired);
     LeaveCriticalSection(&g_lock);
@@ -6892,21 +7318,22 @@ static void ProcessLocalObjects(DWORD now) {
         SendLine(payload);
         LogV("[OBJECT] activator %08X fired here -> shared", id);
     }
+    // Items picked up (v0.54: known from the activation itself, the item may already be deleted).
+    for (UInt32 id : items) {
+        UInt32 owner = 0, key = id;
+        auto o = g_dropOrigin.find(id);
+        if (o != g_dropOrigin.end()) { owner = (UInt32)(o->second >> 32); key = (UInt32)o->second; }
+        else if ((id >> 24) == 0xFF) owner = g_myId;
+        bool known = false;
+        for (auto& t : g_pendingTakes) if (t.ref == id) { t.expire = now + 15000; known = true; }
+        if (!known) g_pendingTakes.push_back({id, owner, key, now + 500, now + 15000});
+    }
     for (UInt32 id : activated) {
         TESObjectREFR* r = LookupRef(id);
         if (!r || !r->baseForm || IsAvatarRef(id)) continue;
         UInt8 t = r->baseForm->typeID;
         UInt32 shared = SharedObjId(r);
-        if (IsItemType(t)) {
-            UInt32 owner = 0, key = shared;
-            auto o = g_dropOrigin.find(id);
-            if (o != g_dropOrigin.end()) { owner = (UInt32)(o->second >> 32); key = (UInt32)o->second; }
-            else if ((id >> 24) == 0xFF) { owner = g_myId; key = id; }
-            bool known = false;
-            for (auto& t : g_pendingTakes) if (t.ref == id) { t.expire = now + 15000; known = true; }
-            if (!known) g_pendingTakes.push_back({id, owner, key, now + 500, now + 15000});
-            continue;
-        }
+        if (IsItemType(t)) continue; // noted at the activation
         if (!shared) continue;
         if (t == kFormType_Activator && (id >> 24) != 0xFF && !g_remoteActivated.count(id)) {
             char payload[96];
@@ -6968,7 +7395,7 @@ static void ProcessLocalObjects(DWORD now) {
             char payload[96];
             sprintf_s(payload, "{\"type\":\"take\",\"ref\":\"%08X\",\"owner\":%u}\n", t.key, t.owner);
             SendLine(payload);
-            LogV("[OBJECT] you took %08X (owner %u) -> shared", t.key, t.owner);
+            LogF("[OBJECT] you took %08X (owner %u) -> shared", t.key, t.owner);
         }
         if (!gone && (LONG)(now - t.expire) < 0) { t.due = now + 250; ++i; continue; } // still there: look again
         g_pendingTakes.erase(g_pendingTakes.begin() + i);
@@ -7040,7 +7467,7 @@ static void ApplyRemoteObjects(DWORD now) {
             LogV("[OBJECT] activator %08X fired on another PC: activated here", r->refID);
             continue;
         }
-        if (r->baseForm->typeID == kFormType_Activator && ApplySceneWall(r, o.open)) continue; // v0.51
+        if (o.open == 1 && !o.fire && ApplySceneShare(r, o.open)) continue; // v0.51/v0.53 scene moments
         // A door changed on another PC: remember its new state so our scan does not send it back.
         auto ds = g_doorStates.find(r->refID);
         if (ds != g_doorStates.end()) { if (o.open >= 0) ds->second.open = o.open ? 1 : 3; ds->second.lock = o.lock; }
@@ -7096,11 +7523,16 @@ static void ApplyRemoteObjects(DWORD now) {
         }
         if (!t.owner && (local >> 24) == 0xFF) continue;
         TESObjectREFR* r = LookupRef(local);
-        if (!r || RefGone(r) || r->IsActor()) continue;
+        if (!r || RefGone(r) || r->IsActor()) {
+            LogV("[OBJECT] player %u took %08X (owner %u): not here any more", t.peer, t.ref, t.owner);
+            continue;
+        }
         RunOnRef(r, "Disable");
         if ((local >> 24) == 0xFF) RunOnRef(r, "MarkForDelete");
         g_dropOrigin.erase(local);
-        LogV("[OBJECT] %08X taken by player %u: removed here", local, t.peer);
+        for (auto it = g_dropCopies.begin(); it != g_dropCopies.end(); ++it)
+            if (it->second == local) { g_dropCopies.erase(it); break; }
+        LogF("[OBJECT] %08X taken by player %u: removed here", local, t.peer);
     }
     for (auto& d : drops) g_dropSpawns.push_back({d, now, false, {}});
     // Dropped items: one copy at a time (PlaceAtMe, then found as the newest item of that kind).
@@ -7126,6 +7558,9 @@ static void ApplyRemoteObjects(DWORD now) {
             g_dropCopies[key] = found->refID;
             g_dropOrigin[found->refID] = key;
             MoveRef(found, s.e.x, s.e.y, s.e.z, 0);
+            // v0.54: ours to take. Without an owner, an item in an owned house or shop belongs to the
+            // cell's owner, so picking up what the other player dropped was theft.
+            RunOnRef(found, "SetOwnership");
             if (s.e.count > 1) {
                 char cmd[48];
                 sprintf_s(cmd, "SetRefCount %d", s.e.count);
@@ -7202,6 +7637,9 @@ static bool SendQuestCatchUp() {
 
 // ---------------------------------------------------------------- v0.20 versions and reconnection
 static std::set<UInt32> g_versionWarned;
+static void RunConsoleLine(const char* line) {
+    if (g_console && g_console->RunScriptLine2) g_console->RunScriptLine2(line, nullptr, true);
+}
 static void ShowInGameMessage(const char* text) {
     char cmd[200];
     sprintf_s(cmd, "Message \"%s\"", text);
@@ -7807,6 +8245,40 @@ static void __cdecl OlanInvalidParameter(const wchar_t*, const wchar_t*, const w
     LogF("[CRASH] invalid CRT parameter (buffer too small?) during step '%s'; continuing", g_step);
 }
 static LPTOP_LEVEL_EXCEPTION_FILTER g_prevFilter = nullptr;
+// v0.55: whose update crashed? Pointers to actors found in the registers and on the stack (vtables
+// 0x00A6FC9C Character, 0x00A73A0C PlayerCharacter), and the last details kept in memory.
+static UInt32 ActorIdAt(UInt32 p) {
+    __try {
+        if (p < 0x10000 || (p & 3)) return 0;
+        UInt32 vt = *(UInt32*)p;
+        return vt == 0x00A6FC9C || vt == 0x00A73A0C ? ((TESForm*)p)->refID : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+static UInt32 StackWord(UInt32* sp, int i) {
+    __try { return sp[i]; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+static void LogCrashActors(CONTEXT* c) {
+    UInt32 seen[12];
+    int n = 0;
+    UInt32 regs[7] = {c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi, c->Edi, c->Ebp};
+    for (int i = -7; i < 512 && n < 12; ++i) {
+        UInt32 id = ActorIdAt(i < 0 ? regs[i + 7] : StackWord((UInt32*)c->Esp, i));
+        if (!id || std::find(seen, seen + n, id) != seen + n) continue;
+        seen[n++] = id;
+        const char* what = id == 0x14 ? "the player" : "an NPC";
+        for (int s = 0; s < kMaxPeers; ++s)
+            if (g_slots[s].used && SlotAvatarId(s) == id) what = "the AVATAR of another player";
+        if (i < 0) LogF("[CRASH] actor %08X in a register: %s", id, what);
+        else LogF("[CRASH] actor %08X on the stack (+%X): %s", id, i * 4, what);
+    }
+    if (!n) WriteLog("[CRASH] no actor found on the stack");
+}
+static void LogRecent() {
+    LONG next = g_recentNext;
+    for (LONG i = next > 64 ? next - 64 : 0; i < next; ++i) LogF("[LAST] %s", g_recent[(UInt32)i % 64]);
+}
 static bool g_crashFilterSet = false;
 static LONG WINAPI OlanCrashFilter(EXCEPTION_POINTERS* ep) {
     if (ep && ep->ExceptionRecord) {
@@ -7827,6 +8299,12 @@ static LONG WINAPI OlanCrashFilter(EXCEPTION_POINTERS* ep) {
         if (ep->ExceptionRecord->NumberParameters >= 2)
             LogF("[CRASH] access %s at %08X", ep->ExceptionRecord->ExceptionInformation[0] ? "write" : "read",
                  (UInt32)ep->ExceptionRecord->ExceptionInformation[1]);
+        static bool s_detailed = false;
+        if (!s_detailed && c) {
+            s_detailed = true;
+            __try { LogCrashActors(c); LogRecent(); }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
         // A few return addresses from the stack, to see who called the faulting code.
         __try {
             // v0.34: the plugin's own addresses are listed too (OLAN+offset), and the raw top of the stack.
@@ -7990,6 +8468,8 @@ static void UpdateBackgroundCursor() {
 // and the world's up, so no assumption is made on Gamebryo's column convention.
 static Tile* g_hudTiles[kMaxPeers] = {};
 static UInt32 g_hudTilePeer[kMaxPeers] = {};
+static char g_hudTileLabel[kMaxPeers][40] = {};   // v0.54: text shown on each badge
+static DWORD g_hudLabelTick[kMaxPeers] = {};
 static float g_hudRootW = 0, g_hudRootH = 0;
 static DWORD g_hudLogTick = 0;
 static Tile* MenuRootTile() {
@@ -8050,10 +8530,28 @@ static bool WorldToScreen(const float* p, float* sx, float* sy) {
     __try { return WorldToScreenRaw(p, sx, sy); }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+// v0.55: where and why the engine failed. On a tester's PC "engine error" was all the log said, and
+// the badges and subtitles stayed off for the whole game: now the step and address are written, and they
+// are tried again (three times in all).
+static const char* volatile g_hudStep = "idle";
+static int HudFail(EXCEPTION_POINTERS* ep, const char* what) {
+    static int s_logged = 0;
+    if (s_logged++ < 12)
+        LogF("[HUD] %s failed: exception %08X at %p during '%s'", what, ep ? ep->ExceptionRecord->ExceptionCode : 0,
+             ep ? ep->ExceptionRecord->ExceptionAddress : nullptr, g_hudStep);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+// The engine is not asked to read a file that is not there.
+static bool MenuFileThere(const char* path) { return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES; }
+static int g_hudFails = 0;
+static DWORD g_hudFailTick = 0;
 static Tile* MakeHudTile(int slot) {
     Tile* root = MenuRootTile();
     if (!root) return nullptr;
-    Tile* t = (Tile*)ThisStdCall(0x00590420, root, "data\\menus\\OblivionLAN\\marker.xml");
+    g_hudStep = "reading marker.xml";
+    Tile* t = !MenuFileThere("data\\menus\\OblivionLAN\\marker.xml") ? nullptr
+            : (Tile*)ThisStdCall(0x00590420, root, "data\\menus\\OblivionLAN\\marker.xml");
+    g_hudStep = "after reading marker.xml";
     if (!t) {
         g_hudMarkerState = -1;
         WriteLog("[HUD] Data\\Menus\\OblivionLAN\\marker.xml could not be read: no badge, the 3D marker is used instead");
@@ -8085,19 +8583,27 @@ static void UpdateHudMarkersRaw() {
             }
         }
         if (want) {
-            if (!t) { t = MakeHudTile(i); if (!t) return; g_hudTiles[i] = t; g_hudTilePeer[i] = 0; }
-            if (g_hudTilePeer[i] != peer) {
+            if (!t) { t = MakeHudTile(i); if (!t) return; g_hudTiles[i] = t; g_hudTilePeer[i] = 0; g_hudTileLabel[i][0] = 0; }
+            // v0.54: the name is read again every second, not only when the badge changes player. A
+            // badge made before the player's name was known kept showing the player's number.
+            DWORD tnow = GetTickCount();
+            if (g_hudTilePeer[i] != peer || (DWORD)(tnow - g_hudLabelTick[i]) > 1000) {
                 g_hudTilePeer[i] = peer;
+                g_hudLabelTick[i] = tnow;
                 char label[40] = "";
                 if (g_cfgHudMarkerName) {
                     EnterCriticalSection(&g_lock);
                     PeerState* ps = FindPeer(peer, false);
                     if (ps && ps->name[0]) strcpy_s(label, ps->name);
                     LeaveCriticalSection(&g_lock);
-                    if (!label[0]) sprintf_s(label, "%u", peer);
+                    if (!label[0]) sprintf_s(label, "Player %u", peer);
                 }
-                Tile* text = TileChild(t, "OLAN_marker_text");
-                if (text) TileSetString(text, kTileValue_string, label);
+                if (strcmp(label, g_hudTileLabel[i]) != 0) {
+                    strcpy_s(g_hudTileLabel[i], label);
+                    Tile* text = TileChild(t, "OLAN_marker_text");
+                    if (text) TileSetString(text, kTileValue_string, label);
+                    LogF("[HUD] badge of player %u reads \"%s\"", peer, label);
+                }
             }
             TileSetFloat(t, kTileValue_x, sx * g_hudRootW);
             TileSetFloat(t, kTileValue_y, sy * g_hudRootH);
@@ -8110,11 +8616,15 @@ static void UpdateHudMarkersRaw() {
     }
 }
 static void UpdateHudMarkers() {
+    if (g_hudMarkerState < 0 && g_hudFails > 0 && g_hudFails < 3 && (DWORD)(GetTickCount() - g_hudFailTick) > 20000)
+        g_hudMarkerState = 0;
+    g_hudStep = "badge update";
     __try { UpdateHudMarkersRaw(); }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
-        static bool s_logged = false;
-        if (!s_logged) { s_logged = true; WriteLog("[HUD] badge update failed (engine error): badges off"); }
+    __except (HudFail(GetExceptionInformation(), "badge update")) {
+        ++g_hudFails;
+        g_hudFailTick = GetTickCount();
         g_hudMarkerState = -1;
+        WriteLog(g_hudFails < 3 ? "[HUD] badges tried again in 20 s" : "[HUD] badges off: the 3D marker is used instead");
     }
 }
 
@@ -8146,7 +8656,10 @@ static void UpdateSubtitleRaw() {
         if (g_subState == 0) {
             Tile* root = MenuRootTile();
             if (!root) return; // tried again at the next frame
-            Tile* t = (Tile*)ThisStdCall(0x00590420, root, "data\\menus\\OblivionLAN\\subtitle.xml");
+            g_hudStep = "reading subtitle.xml";
+            Tile* t = !MenuFileThere("data\\menus\\OblivionLAN\\subtitle.xml") ? nullptr
+                    : (Tile*)ThisStdCall(0x00590420, root, "data\\menus\\OblivionLAN\\subtitle.xml");
+            g_hudStep = "after reading subtitle.xml";
             if (t && TileChild(t, "OLAN_subtitle_text")) {
                 g_subTile = t;
                 g_subState = 1;
@@ -8179,11 +8692,16 @@ static void UpdateSubtitleRaw() {
     }
 }
 static void UpdateSubtitle() {
+    static int s_fails = 0;
+    static DWORD s_failTick = 0;
+    if (g_subState < 0 && s_fails > 0 && s_fails < 3 && (DWORD)(GetTickCount() - s_failTick) > 20000) g_subState = 0;
+    g_hudStep = "subtitle update";
     __try { UpdateSubtitleRaw(); }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
-        static bool s_logged = false;
-        if (!s_logged) { s_logged = true; WriteLog("[SUB] subtitle update failed (engine error): corner messages are used instead"); }
+    __except (HudFail(GetExceptionInformation(), "subtitle update")) {
+        ++s_fails;
+        s_failTick = GetTickCount();
         g_subState = -1; g_subVisible = false; g_subHasPending = false;
+        WriteLog("[SUB] corner messages are used instead");
     }
 }
 
@@ -8203,9 +8721,10 @@ static void CheckPlayerObject(const char* where) {
              kVtbl_PlayerCharacter, where, g_step, g_playerRepairs);
 }
 
-static void OnTick() {
+static void OnTickWork() {
     CheckPlayerObject("before the plugin's work");
     UpdateBackgroundCursor();
+    Step("HUD");
     UpdateHudMarkers(); // v0.40: also hides the badges when not in game or not connected
     UpdateSubtitle();   // v0.45: the other players' NPC lines
     if (!g_crashFilterSet) {
@@ -8214,7 +8733,7 @@ static void OnTick() {
         _set_invalid_parameter_handler(OlanInvalidParameter);
         WriteLog("[LOAD] crash logger armed");
     }
-    g_step = "handlers";
+    Step("handlers");
     if (!g_deathHandlerRegistered) TryRegisterDeathHandler();
     if (!g_damageHandlerRegistered) TryRegisterDamageHandler();
     if (!g_castHandlerRegistered) TryRegisterCastHandler();
@@ -8247,14 +8766,16 @@ static void OnTick() {
         return;
     }
     DWORD now = GetTickCount();
-    g_step = "PollLocalAction"; PollLocalAction();
-    g_step = "UpdatePvp"; UpdatePvp(now);
-    g_step = "UpdateDowned"; UpdateDowned(now);
-    g_step = "UpdateWaitAgree"; UpdateWaitAgree(now);
-    g_step = "ResolveSpokenLines"; ResolveSpokenLines();
-    g_step = "PollDialogueText"; PollDialogueText();
-    g_step = "ProcessLocalObjects"; ProcessLocalObjects(now);
-    g_step = "send";
+    Step("PollLocalAction"); PollLocalAction();
+    Step("UpdatePvp"); UpdatePvp(now);
+    Step("CheckTwoHosts"); CheckTwoHosts(now); // v0.55
+    Step("UpdateAvatarDetection"); UpdateAvatarDetection(now); // v0.54
+    Step("UpdateDowned"); UpdateDowned(now);
+    Step("UpdateWaitAgree"); UpdateWaitAgree(now);
+    Step("ResolveSpokenLines"); ResolveSpokenLines();
+    Step("PollDialogueText"); PollDialogueText();
+    Step("ProcessLocalObjects"); ProcessLocalObjects(now);
+    Step("send");
     if ((DWORD)(now - g_lastSendTick) >= g_cfgSendMs) {
         g_lastSendTick = now;
         UdpHandshake(now);
@@ -8265,28 +8786,66 @@ static void OnTick() {
         static DWORD s_versionTick = 0;
         if ((DWORD)(now - s_versionTick) >= 2000) { s_versionTick = now; CheckVersions(); CheckMods(); }
         SendModsIfNeeded(); // v0.52
+        UpdateSceneWatchdog(now); // v0.53
     }
     CheckPlayerObject("after the send step");
-    g_step = "UpdateClaims"; UpdateClaims(now);
-    g_step = "SendNpcSnapshot";
+    Step("UpdateClaims"); UpdateClaims(now);
+    Step("SendNpcSnapshot");
     if (!SendNpcSnapshot(now) || !SendClaimSnapshot(now)) { WriteLog("[NET ERROR] Send failed; disconnecting"); Disconnect(); g_wantConnection = true; return; }
-    g_step = "ApplyNpcSnapshot"; ApplyNpcSnapshot(now, g_hostSnap, true); ApplyNpcSnapshot(now, g_claimSnap, false);
+    Step("ApplyNpcSnapshot"); ApplyNpcSnapshot(now, g_hostSnap, true); ApplyNpcSnapshot(now, g_claimSnap, false);
     if (g_cfgNpcRole == kNpc_Client) SaveCopyList(now);
-    g_step = "ApplyQueuedDeaths"; ApplyQueuedDeaths(); RetryPendingDeaths(now);
-    g_step = "ApplyQueuedSpeech"; ApplyQueuedSpeech(); ApplyDifficulty();
-    g_step = "PendingDeletes"; ProcessPendingDeletes(); VerifyKills(now); ProcessPendingRebuilds(now);
-    g_step = "ApplyQueuedDamage"; ApplyQueuedDamage(now);
-    g_step = "ApplyQueuedCasts"; ApplyQueuedCasts();
-    g_step = "UpdateWeaponJobs"; UpdateWeaponJobs(now);
-    g_step = "UpdateArrowJobs"; UpdateArrowJobs(now);
-    g_step = "ApplyQueuedQuests"; ApplyQueuedQuests();
-    g_step = "ApplyWorld"; ApplyWorld(now);
-    g_step = "AnnounceNewlyMade"; AnnounceNewlyMade();
-    g_step = "ApplyQueuedMade"; ApplyQueuedMade();
-    g_step = "ApplyRemoteObjects"; ApplyRemoteObjects(now);
-    g_step = "RunAvatars"; RunAvatars(now);
+    Step("ApplyQueuedDeaths"); ApplyQueuedDeaths(); RetryPendingDeaths(now);
+    Step("ApplyQueuedSpeech"); ApplyQueuedSpeech(); ApplyDifficulty();
+    Step("PendingDeletes"); ProcessPendingDeletes(); VerifyKills(now); ProcessPendingRebuilds(now);
+    Step("ApplyQueuedDamage"); ApplyQueuedDamage(now);
+    Step("ApplyQueuedCasts"); ApplyQueuedCasts();
+    Step("UpdateWeaponJobs"); UpdateWeaponJobs(now);
+    Step("UpdateArrowJobs"); UpdateArrowJobs(now);
+    Step("ApplyQueuedQuests"); ApplyQueuedQuests();
+    Step("ApplyWorld"); ApplyWorld(now);
+    Step("AnnounceNewlyMade"); AnnounceNewlyMade();
+    Step("ApplyQueuedMade"); ApplyQueuedMade();
+    Step("ApplyRemoteObjects"); ApplyRemoteObjects(now);
+    Step("RunAvatars"); RunAvatars(now);
     CheckPlayerObject("after the plugin's work");
+}
+static void OnTick() {
+    PerfBegin();
+    OnTickWork();
+    PerfEnd();
     g_step = "engine (between plugin ticks)";
+}
+
+// v0.55: two PCs with [NPC] Role=host. Each ignored the other's NPCs, so an enemy of one screen hurt
+// the avatar there, the damage was sent, and the other player was hit by somebody who was not on
+// their screen (testers' logs of 0.52: the fresh ini says Role=host, and it had replaced the client's).
+// The PC that does not run the server follows the other one until the game is closed; the ini is not touched.
+static void CornerMessageRaw(const char* text, float seconds) {
+    ((bool (__cdecl*)(const char*, UInt32, UInt32, float))0x0057ACC0)(text, 0, 1, seconds);
+}
+static void CornerMessage(const char* text, float seconds) {
+    __try { CornerMessageRaw(text, seconds); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { LogF("[HUD] could not show the message: %s", text); }
+}
+static void CheckTwoHosts(DWORD now) {
+    if (!g_twoHosts) return;
+    if (g_cfgNpcRole != kNpc_Host) { InterlockedExchange(&g_twoHosts, 0); return; }
+    if (IsMenuModeSafe()) return; // the message would not be seen
+    InterlockedExchange(&g_twoHosts, 0);
+    static DWORD s_told = 0;
+    if (!g_serverIsLocal) {
+        ReleaseAllNpcs("two hosts: this PC follows the other one");
+        g_claimedByClient.clear();
+        g_takeBack.clear();
+        g_cfgNpcRole = kNpc_Client;
+        WriteLog("[NPC] two PCs have Role=host and the server is not on this one: this PC is a client until the game "
+                 "is closed. Set Role=client under [NPC] in this PC's OblivionLAN.ini.");
+        CornerMessage("OblivionLAN: two PCs have Role=host. This one now follows the other: set Role=client in its ini.", 10.0f);
+    } else if (!s_told || (DWORD)(now - s_told) > 120000) {
+        s_told = now ? now : 1;
+        WriteLog("[NPC] another PC also has Role=host: it must be Role=client (a PC on 0.55 changes by itself).");
+        CornerMessage("OblivionLAN: another PC also has Role=host. It must be set to Role=client in its OblivionLAN.ini.", 10.0f);
+    }
 }
 
 static void OnObseMessage(OBSEMessagingInterface::Message* msg) {
@@ -8557,7 +9116,7 @@ __declspec(dllexport) bool OBSEPlugin_Query(const OBSEInterface* obse, PluginInf
     if (!info) return false;
     info->infoVersion = PluginInfo::kInfoVersion;
     info->name = "OblivionLAN";
-    info->version = 60;
+    info->version = 64;
     if (!obse || obse->isEditor) return false;
     if (obse->oblivionVersion != kOblivion_1_2_416) {
         LogF("[QUERY] Refused: Oblivion version %08X is not 1.2.0.416", obse->oblivionVersion);

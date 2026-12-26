@@ -1,4 +1,4 @@
-OblivionLAN v0.52 - LAN / online co-op for The Elder Scrolls IV: Oblivion (2006)
+OblivionLAN v0.56 - LAN / online co-op for The Elder Scrolls IV: Oblivion (2006)
 ================================================================================
 
 OblivionLAN is an xOBSE plugin plus a small relay server. Two to four players,
@@ -63,6 +63,8 @@ WHAT IS SYNCHRONISED
   ([Coop] Revive, ReviveTime in the ini).
 - Waiting and sleeping need the other players' agreement, since the clock is shared: they
   agree by opening their own wait menu ([Coop] WaitAgree).
+- Sneaking: the other players never detect you, so the sneak eye stays closed next to a
+  teammate ([Coop] SneakPastPlayers).
 - NPCs and creatures: the host drives them, clients see them move and fight;
   the player who hits an NPC drives it (it fights that player back); deaths;
   guards coming for the player with a bounty (bounty shared).
@@ -80,6 +82,8 @@ the bounty amount, arena fights work best if both players register.
 
 TROUBLESHOOTING
 ---------------
+- Updating: keep your own OblivionLAN.ini. The one in the archive says Role=host: if it replaces a
+  client's ini there are two hosts, and enemies you cannot see hurt you.
 - The log is Oblivion\OblivionLAN_plugin.log. Look for [NET] (connection),
   [PATCH] (the engine patches applied: 2, or 3 with AllowSecondInstance), [AVATAR] waiting: ... (why the other
   player is not shown). Set [Log] Verbose=1 and send the logs of both PCs with
@@ -91,6 +95,8 @@ TROUBLESHOOTING
   host's firewall? Same VPN network?
 - The other player is invisible: you must be in the same cell (same interior,
   same worldspace area), within [Sync] MaxDistance.
+- Slow game: send the log too. Its [PERF] lines, once a minute, give the time per frame and
+  the part taken by the plugin.
 - Crash: send OblivionLAN_plugin.log, it contains a [CRASH] block.
 
 

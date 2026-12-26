@@ -19,3 +19,6 @@ __pycache__/
 # Local copies, not part of the project
 _sauvegarde_v0.52/
 source_reconstruit/
+
+# Packaged builds
+release/

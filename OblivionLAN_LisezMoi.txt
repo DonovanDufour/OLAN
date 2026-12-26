@@ -1,4 +1,4 @@
-OblivionLAN v0.52 - coop en LAN / en ligne pour The Elder Scrolls IV: Oblivion (2006)
+OblivionLAN v0.56 - coop en LAN / en ligne pour The Elder Scrolls IV: Oblivion (2006)
 ======================================================================================
 
 OblivionLAN est un plugin xOBSE accompagne d'un petit serveur relais. De 2 a 4
@@ -70,6 +70,8 @@ CE QUI EST SYNCHRONISE
   ([Coop] Revive, ReviveTime dans l'ini).
 - Attendre et dormir demandent l'accord des autres joueurs, car l'horloge est commune : ils
   acceptent en ouvrant leur propre menu d'attente ([Coop] WaitAgree).
+- Discretion : les autres joueurs ne vous detectent jamais, l'oeil de discretion reste ferme
+  a cote d'un coequipier ([Coop] SneakPastPlayers).
 - PNJ et creatures : l'hote les pilote, les clients les voient bouger et combattre ;
   le joueur qui frappe un PNJ le pilote (il se retourne contre lui) ; morts ; gardes
   qui viennent chercher le joueur recherche (prime partagee).
@@ -87,6 +89,8 @@ que le montant de la prime ; l'arene marche mieux si les deux joueurs s'inscrive
 
 EN CAS DE PROBLEME
 ------------------
+- Mise a jour : gardez votre OblivionLAN.ini. Celui de l'archive contient Role=host ; s'il remplace
+  celui d'un client, il y a deux hotes et des ennemis invisibles blessent les joueurs.
 - Le journal est Oblivion\OblivionLAN_plugin.log. Cherchez [NET] (connexion),
   [PATCH] (les patchs moteur appliques : 2, ou 3 avec AllowSecondInstance), [AVATAR] waiting: ... (pourquoi l'autre
   joueur n'est pas affiche). Mettez [Log] Verbose=1 et envoyez les journaux des deux
@@ -98,6 +102,8 @@ EN CAS DE PROBLEME
   le pare-feu de l'hote ? Meme reseau VPN ?
 - L'autre joueur est invisible : il faut etre dans la meme cellule (meme interieur,
   meme zone de monde), a moins de [Sync] MaxDistance.
+- Jeu lent : envoyez aussi le journal. Ses lignes [PERF], une par minute, donnent le temps par
+  image et la part prise par le plugin.
 - Plantage : envoyez OblivionLAN_plugin.log, il contient un bloc [CRASH].
 
 

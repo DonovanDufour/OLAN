@@ -7,9 +7,9 @@ their own PC with their own copy of the game. An xOBSE plugin plus a small Pytho
 
 | Folder | What it is |
 | --- | --- |
-| `OBSE/`, `Menus/` | The release files to copy into `Oblivion\Data` (DLL 0.52, ini, HUD menus) |
+| `OBSE/`, `Menus/` | The release files to copy into `Oblivion\Data` (DLL 0.56, ini, HUD menus) |
 | `OblivionLAN_Server/` | The relay server (`server.py`, Python 3.8+, standard library only) |
-| `code_source/plugin/` | The plugin source (`OblivionLAN.cpp`, 0.52) and the unreleased 0.53 |
+| `code_source/plugin/` | The plugin source (`OblivionLAN.cpp`, 0.56, which includes the unreleased 0.53) |
 | `code_source/outils_dev/` | Test tools: fake second player, server tests, quest lister |
 | `code_source/notes_dev/` | Development notes |
 

@@ -1,0 +1,66 @@
+OblivionLAN - does co-op make saves grow? A test for two players
+================================================================
+
+Goal: find out whether playing co-op leaves objects in your save that a solo game would not.
+It takes about 45 minutes. Do it on the CLIENT's PC (the one that does not run the server):
+that is where copies of the host's NPCs are made. If you can, do it on the host's PC too.
+
+You need Wrye Bash (free, Nexus Mods). It only reads the saves here: do not let it change
+anything.
+
+
+1. PREPARE
+----------
+- Both PCs: OblivionLAN 0.56, one host (Role=host) and one client (Role=client), the same mods
+  in the same order.
+- Back up your saves: copy the whole My Games\Oblivion\Saves folder somewhere safe.
+- Load a game, stand somewhere quiet, and save with OblivionLAN NOT connected
+  (console: OLANDisconnect). Name it  TEST_0_solo.
+
+
+2. THREE CO-OP SESSIONS
+-----------------------
+Repeat three times (session 1, 2, 3):
+  a. Quit to the main menu, load the last TEST save.
+  b. Connect (OLANConnect). Wait until you see the other player.
+  c. Play 10 minutes together: walk through a town, fight a few NPCs or creatures, ride a horse
+     if you have one, enter and leave two buildings.
+  d. Go back to the same quiet spot. Disconnect (OLANDisconnect), wait 10 seconds.
+  e. Save. Name it  TEST_1_coop, TEST_2_coop, TEST_3_coop.
+
+Then one solo session as a comparison:
+  f. Load TEST_3_coop, stay disconnected, play the same 10 minutes alone, save as TEST_4_solo.
+
+
+3. READ THE NUMBERS (nothing is changed)
+----------------------------------------
+For each of the five TEST saves:
+  - File size of the .ess (Windows Explorer, in KB).
+  - In Wrye Bash, Saves tab: right-click the save > Remove Bloat. A window first counts what it
+    found ("uncreated objects", "uncreated refs" and so on). Write the numbers down, then click
+    NO / Cancel. Do not remove anything.
+  - If your Wrye Bash has "Stats" in the same menu, copy the lines for NPC_ and CREA (created
+    NPCs and creatures).
+
+
+4. SEND BACK
+------------
+- The table below, filled in.
+- Oblivion\OblivionLAN_plugin.log of the same PC (remove the server's IP address if you post it
+  in public).
+
+  Save            Size (KB)   Remove Bloat counts        Created NPC_ / CREA
+  TEST_0_solo
+  TEST_1_coop
+  TEST_2_coop
+  TEST_3_coop
+  TEST_4_solo
+
+
+WHAT THE RESULT TELLS US
+------------------------
+- Counts that go up by a few at every co-op session and not in the solo one: the mod leaves
+  objects behind (most likely its copies of the avatars' NPC base). It will be fixed.
+- Counts that stay flat: no measurable bloat from co-op at this scale.
+- Size alone is not enough: an Oblivion save also grows when you simply explore. Compare the
+  co-op sessions with the solo one.

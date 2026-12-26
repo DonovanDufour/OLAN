@@ -5,16 +5,11 @@ OblivionLAN - CODE SOURCE
 CONTENU
 -------
 plugin\OblivionLAN.cpp
-    Le plugin complet, version 0.52 (celle de la release). Un seul fichier, ~8 600 lignes,
-    avec tous les commentaires d'origine.
-
-plugin\OblivionLAN_0.53_non_publiee.cpp
-    La version suivante, compilee et empaquetee le 19/11 mais jamais publiee :
-    - Shivering Isles : la Porte etrange s'ouvre pour tous les joueurs (chez le client elle
-      pouvait rester fermee) et personne ne reste bloque dans la salle d'attente ;
-    - les etapes de quete recues d'un autre joueur attendent que vous descendiez de cheval
-      (une vision des Chevaliers des Neuf deplace le joueur, ce qui plantait a cheval).
-    Serveur inchange (0.52) pour cette version.
+    Le plugin complet, version 0.56 (22/12/2026). Un seul fichier, ~9 200 lignes, avec tous
+    les commentaires d'origine. Il contient la 0.53 jamais publiee (Porte etrange des
+    Shivering Isles, salle d'attente, etapes de quete a cheval) et les corrections du
+    rapport d'un testeur (discretion, objets laches, ennemis de quete, badges de nom, prison).
+    La 0.52 publiee et la 0.53 restent dans l'historique Git.
 
 plugin\compiler.cmd
     Compile la DLL avec exactement les options d'origine (C++20, 32 bits).
@@ -40,4 +35,3 @@ RECOMPILER LA DLL
    Download ZIP) et le decompresser ici, dans code_source\xOBSE-master
    (il faut obtenir code_source\xOBSE-master\obse\obse\PluginAPI.h).
 3. Double-cliquer plugin\compiler.cmd. La DLL arrive dans plugin\build\OblivionLAN.dll.
-   Pour la 0.53 : compiler.cmd OblivionLAN_0.53_non_publiee.cpp

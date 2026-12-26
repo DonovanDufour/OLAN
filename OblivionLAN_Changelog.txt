@@ -1,5 +1,40 @@
 OblivionLAN - changelog (summary)
 
+0.56  Less work for the game, and a measure of it (not yet tested in the game):
+      - The log file stays open instead of being opened and closed for every line. On the
+        development PC a line cost about 0.29 ms and now costs about 0.01 ms.
+      - The plugin looks up the game functions it calls for each NPC once, not at every call.
+      - New [PERF] lines in the log, once a minute while connected: time per frame, the part
+        taken by the plugin, and which parts of the plugin take the most.
+      Nothing else changes in the way the mod plays. Server unchanged (0.53).
+0.55  From the logs of two players (not yet tested by two players):
+      - Both PCs had Role=host: each ignored the other's NPCs but sent the damage done to the
+        avatars. A PC that does not run the server now follows the other host by itself and
+        says so on screen. Keep your own ini when updating: the fresh one says Role=host.
+      - An avatar's outfit is changed one piece at a time. The host's three crashes in jail came
+        in the same second as a whole outfit swapped in one frame. Best lead, not confirmed.
+      - Badges and subtitles are tried again after an engine error, and the log says where.
+      - Crash report: whose character was being updated, and the last details before it.
+      - Removed: the clock delay of 0.54. The logs show no clock change next to the crashes.
+        They do not support the explanation given in 0.54 for the quest enemies either.
+      Server unchanged (0.53).
+0.54  Changes from a tester's report (never tested by two players):
+      - Sneaking: the other players no longer detect you, so the sneak eye stays closed next to
+        a teammate ([Coop] SneakPastPlayers=1).
+      - Items dropped by another player are no longer stolen when you pick them up, and they
+        disappear from the ground on the other PCs (before, the one who dropped it kept a copy).
+      - Enemies switched on by a quest (the prison assassins, ambushes) are shown on every PC:
+        if your own quest switches one off again, it is switched back on while the other PC
+        uses it. Before, it was invisible on your screen but still hit you.
+      - Name badges: the name is read again every second (a badge could keep a number), and
+        Data\Menus\OblivionLAN\marker.xml and subtitle.xml are written by the plugin when they
+        are missing (a PC without them showed no name above the other players).
+      - Jail: a big jump of the clock from another player waited for the menus to be closed
+        (removed in 0.55: not supported by the logs).
+      Also includes the unreleased 0.53: the Shivering Isles door opens for every player and
+      nobody stays frozen in the waiting room; quest stages from another player wait until
+      you get off your horse. Server unchanged (0.53).
+
 Server 0.53 (plugin unchanged, 0.52; same protocol: the host only replaces server.py)
       Quick equipment changes are no longer lost: the avatar kept the old outfit when two
       changes came within half a second. The same goes for the character sheet, appearance,

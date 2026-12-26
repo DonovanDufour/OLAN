@@ -22,3 +22,8 @@ Player documentation: `OblivionLAN_Readme.txt` (EN), `OblivionLAN_LisezMoi.txt` 
 2. The xOBSE source (https://github.com/llde/xOBSE) unpacked into `code_source/xOBSE-master`
    (not stored in this repository).
 3. Run `code_source/plugin/compiler.cmd`: the DLL is written to `code_source/plugin/build/`.
+
+## License
+
+[MIT](LICENSE), Copyright (c) 2026 DonovanDufour. It covers OblivionLAN only. xOBSE (not stored in this
+repository) and Oblivion belong to their respective owners.

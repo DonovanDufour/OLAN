@@ -113,5 +113,7 @@ L'equipe xOBSE (interface plugin), les communautes OBSE et UESP pour la document
 de retro-ingenierie. Oblivion est une marque de Bethesda Softworks ; ce mod n'y est
 pas affilie.
 
-Permissions : utilisation et partage libres ; merci de renvoyer vers la page d'origine
-plutot que de re-heberger les fichiers. Sources du serveur et du plugin : voir la page du mod.
+Licence : MIT, Copyright (c) 2026 DonovanDufour. Vous pouvez utiliser, modifier et partager
+ce mod en gardant le texte du copyright et de la licence (https://opensource.org/license/mit).
+Il est fourni sans aucune garantie. Un lien vers la page d'origine est apprecie, pas obligatoire.
+La licence couvre OblivionLAN seulement, pas Oblivion ni xOBSE, qui restent a leurs auteurs.

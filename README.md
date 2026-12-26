@@ -22,9 +22,3 @@ Player documentation: `OblivionLAN_Readme.txt` (EN), `OblivionLAN_LisezMoi.txt` 
 2. The xOBSE source (https://github.com/llde/xOBSE) unpacked into `code_source/xOBSE-master`
    (not stored in this repository).
 3. Run `code_source/plugin/compiler.cmd`: the DLL is written to `code_source/plugin/build/`.
-
-## History
-
-The original source was lost with the old PC and recovered on 2026-11-23 from the Claude Code
-history of that PC: the last full copy of `OblivionLAN.cpp`, then every later patch replayed in order.
-Rebuilt, it gives a DLL with the same 378 text strings, exports and imports as the released 0.52.
